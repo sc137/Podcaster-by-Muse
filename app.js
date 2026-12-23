@@ -30,6 +30,7 @@ const viewEl = $('#view');
 const audio = $('#audio');
 
 const DEFAULT_ROBOT_ENDPOINT = 'https://podcastindexrobot.com/mcp';
+const APP_VERSION = '1.2.0';
 const DEFAULT_TOPICS = ['technology', 'artificial intelligence', 'cyber security', 'macOS', 'TWiT'];
 
 // ---------------------------------------------------------------- storage
@@ -1752,6 +1753,7 @@ function settingsView() {
     </div>
 
     <h2>About</h2>
+    <p class="muted"><strong>Podcast Player by Muse — version ${APP_VERSION}</strong></p>
     <p class="muted">Static PWA — no server of its own. With a Podcast Index API key saved above, search, trending, and episode lists come directly from Podcast Index. Without one, search and trending call Podcast Robot; if that service rejects browser calls, search falls back to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
