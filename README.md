@@ -51,6 +51,9 @@ from the welcome step also skips setup.
   `subscriptions.opml`. Add-by-RSS-URL is also supported, as is a JSON backup
   export/import of all local data (downloaded audio excluded).
 - **Light theme only**, mobile-first, works on desktop.
+- Settings → About, under the version, has a one-tap subscribe button for
+  Beyond the Headlines (Sable's podcast); it shows a subscribed state with
+  an Open link once added.
 
 ## Where the data comes from
 

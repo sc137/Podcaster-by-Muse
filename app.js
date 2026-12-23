@@ -34,7 +34,12 @@ const viewEl = $('#view');
 const audio = $('#audio');
 
 const DEFAULT_ROBOT_ENDPOINT = 'https://podcastindexrobot.com/mcp';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
+// Featured in Settings -> About, under the version line.
+const FEATURED_SHOW = {
+  title: 'Beyond the Headlines',
+  feedUrl: 'https://sc137.github.io/beyond-the-headlines/feed.xml',
+};
 const DEFAULT_TOPICS = DEFAULT_ONBOARDING_TOPICS;
 
 // ---------------------------------------------------------------- storage
@@ -1844,6 +1849,8 @@ function captureOnboardingInputs() {
 }
 
 function settingsView() {
+  const featuredSub = subscriptions.find(
+    (s) => normalizeFeedUrl(s.feedUrl) === normalizeFeedUrl(FEATURED_SHOW.feedUrl));
   return `
     <h2>Subscriptions</h2>
     <div class="actions">
@@ -1920,6 +1927,15 @@ function settingsView() {
 
     <h2>About</h2>
     <p class="muted"><strong>Podcast Player by Muse — version ${APP_VERSION}</strong></p>
+    ${featuredSub
+      ? `<div class="actions">
+           <button class="btn" disabled>✓ Subscribed to ${esc(FEATURED_SHOW.title)}</button>
+           <button class="btn" data-action="open-show" data-feed="${esc(featuredSub.feedUrl)}">Open</button>
+         </div>`
+      : `<div class="actions">
+           <button class="btn primary" data-action="subscribe-featured">Subscribe to ${esc(FEATURED_SHOW.title)}</button>
+         </div>`}
+    <p class="hint">${esc(FEATURED_SHOW.title)} is Sable's podcast. Subscribing adds it to your Library.</p>
     <div class="actions">
       <button class="btn" data-action="check-update">Check for updates</button>
       <button class="btn" data-action="run-setup">Run setup again</button>
@@ -2092,6 +2108,25 @@ async function handleAction(action, el) {
       break;
     }
     case 'run-setup': startOnboarding(); break;
+    case 'subscribe-featured': {
+      if (isSubscribed(FEATURED_SHOW.feedUrl)) { render(); break; }
+      // Same flow as Add by RSS feed URL, but stay in Settings so the
+      // button flips to its subscribed state.
+      registerShows([FEATURED_SHOW]);
+      toast('Fetching feed…');
+      try {
+        const data = await loadShow(FEATURED_SHOW, { force: true });
+        registerShows([data.show]);
+        subscribe(data.show);
+      } catch {
+        // Feed unreadable right now: subscribe with the known title/URL and
+        // let enrichment fill in metadata later.
+        subscribe(FEATURED_SHOW);
+        queueEnrichment([FEATURED_SHOW]);
+      }
+      render();
+      break;
+    }
     case 'onboard-next': {
       captureOnboardingInputs();
       onboardingState.step = Math.min(3, onboardingState.step + 1);

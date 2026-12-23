@@ -9,7 +9,7 @@
 // latest-episode state into IndexedDB ('kv' store). Background check results
 // are written to kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v7';
+const CACHE = 'podcast-player-shell-v8';
 const SHELL = [
   './',
   'index.html',
