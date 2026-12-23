@@ -9,7 +9,7 @@
 // latest-episode state into IndexedDB ('kv' store). Background check results
 // are written to kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v2';
+const CACHE = 'podcast-player-shell-v3';
 const SHELL = [
   './',
   'index.html',
@@ -19,7 +19,7 @@ const SHELL = [
   'util.js',
   'apple.js',
   'manifest.webmanifest',
-  'icon.svg',
+  'icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -219,7 +219,7 @@ async function checkForNewEpisodes() {
         newEpisodes.length === 1 ? `New episode: ${first.showTitle}` : `${newEpisodes.length} new episodes`,
         {
           body: newEpisodes.length === 1 ? first.ep.title : newEpisodes.map((n) => n.showTitle).join(', '),
-          icon: 'icon.svg',
+          icon: 'icon-192.png',
           tag: 'new-episodes',
         },
       ).catch(() => {});
