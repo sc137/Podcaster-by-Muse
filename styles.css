@@ -119,13 +119,14 @@ main h2:first-child { margin-top: 4px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 .searchbar { display: flex; gap: 8px; margin-bottom: 8px; }
-.searchbar input[type="search"], .field input[type="text"], .field input[type="url"], .field textarea {
+.searchbar input[type="search"], .field input[type="text"], .field input[type="url"], .field input[type="password"], .field textarea {
   flex: 1; min-width: 0; padding: 11px 14px; border: 1px solid var(--border); border-radius: 999px;
   font: inherit; background: var(--surface); color: var(--text);
 }
 .field { margin: 14px 0; }
 .field label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.95rem; }
 .field textarea { border-radius: var(--radius); width: 100%; min-height: 84px; }
+.field > input[type="password"] { width: 100%; }
 .field .hint { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 .field input[type="number"] { width: 90px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; font: inherit; }
 select { font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); }
@@ -238,3 +239,33 @@ select { font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var
 </style:parameter>
 </atem:invoke>
 </atem:function_calls>
+/* Onboarding (first-run setup) */
+body.onboarding-active .tabbar,
+body.onboarding-active .appbar,
+body.onboarding-active .mini { display: none !important; }
+body.onboarding-active { padding-bottom: env(safe-area-inset-bottom); }
+.onboard { max-width: 560px; margin: 0 auto; padding-top: calc(12px + env(safe-area-inset-top)); }
+.onboard h2 { font-size: 1.45rem; margin: 14px 0 10px; line-height: 1.25; }
+.onboard-icon { width: 112px; height: 112px; border-radius: 24px; display: block; margin: 18px auto 4px; }
+.onboard-progress { color: var(--muted); font-weight: 700; font-size: 0.85rem; margin: 0 0 6px; }
+.onboard-bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
+.onboard-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.onboard-actions { margin-top: 18px; }
+.btn.big { padding: 13px 22px; font-size: 1.02rem; min-height: 48px; }
+.onboard .hint { color: var(--muted); font-size: 0.88rem; }
+.onboard-error { background: #fff8e6; border: 1px solid #ecd9a0; border-radius: var(--radius); padding: 12px 14px; }
+.onboard-test { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+.onboard-steps li { margin-bottom: 8px; }
+.installsteps ol { margin: 6px 0 2px; padding-left: 22px; }
+.installsteps li { margin-bottom: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px; }
+.chip {
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  padding: 10px 16px; border-radius: 999px; font: inherit; font-size: 0.95rem;
+  cursor: pointer; min-height: 44px;
+}
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.onboard .field input[type="password"] {
+  width: 100%; padding: 12px 14px; border: 1px solid var(--border);
+  border-radius: 999px; font: inherit; background: var(--surface); color: var(--text);
+}

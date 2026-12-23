@@ -23,6 +23,10 @@
 import { parseOPML, generateOPML, mergeSubscriptions, normalizeFeedUrl } from './opml.js';
 import { findAppleMatch, appleIdOf, mapAppleLookup, isCacheFresh } from './apple.js';
 import { createPodcastIndexClient } from './podcastindex.js';
+import {
+  DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
+  detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
+} from './onboarding.js';
 import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -30,8 +34,8 @@ const viewEl = $('#view');
 const audio = $('#audio');
 
 const DEFAULT_ROBOT_ENDPOINT = 'https://podcastindexrobot.com/mcp';
-const APP_VERSION = '1.2.1';
-const DEFAULT_TOPICS = ['technology', 'artificial intelligence', 'cyber security', 'macOS', 'TWiT'];
+const APP_VERSION = '1.3.0';
+const DEFAULT_TOPICS = DEFAULT_ONBOARDING_TOPICS;
 
 // ---------------------------------------------------------------- storage
 const LS = {
@@ -56,6 +60,7 @@ let settings = Object.assign({
   backgroundCheck: true,
   piApiKey: '',
   piApiSecret: '',
+  onboarded: false,
 }, LS.get('settings', {}));
 let progress = LS.get('progress', {});       // episodeKey -> {pos, dur, updatedAt, ep, show}
 let played = new Set(LS.get('played', []));  // episodeKeys
@@ -1675,6 +1680,169 @@ function isIos() {
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
+
+// -------------------------------------------------------------- onboarding
+// First-run setup for fresh installs: Welcome (+ platform install steps),
+// Topics, Podcast Index key. Existing users are never forced through it
+// (see shouldShowOnboarding); Settings -> About can re-run it.
+let onboardingState = null; // {step, topics:Set, customTopic, piKey, piSecret, piTest, piError, topicError}
+
+function currentPlatform() {
+  return detectPlatform(navigator.userAgent, navigator.platform, navigator.maxTouchPoints || 0);
+}
+
+function installStepsHtml() {
+  const info = installInstructions(currentPlatform());
+  return `
+    <div class="notice installsteps">
+      <h3>${esc(info.title)}</h3>
+      <p class="small" style="margin:0 0 6px">${esc(info.intro)}</p>
+      <ol>${info.steps.map((step) => `<li>${esc(step)}</li>`).join('')}</ol>
+    </div>`;
+}
+
+function startOnboarding() {
+  onboardingState = {
+    step: 1,
+    topics: new Set(normalizeTopics(settings.topics?.length ? settings.topics : DEFAULT_TOPICS)),
+    customTopic: '',
+    piKey: settings.piApiKey || '',
+    piSecret: settings.piApiSecret || '',
+    piTest: '',      // plain-language test result
+    piError: '',
+    topicError: '',
+    testing: false,
+  };
+  routeStack.length = 0;
+  navigate({ name: 'onboarding' }, { replace: true });
+}
+
+function finishOnboarding(destination) {
+  settings.onboarded = true;
+  saveSettings();
+  onboardingState = null;
+  routeStack.length = 0;
+  navigate({ name: destination }, { replace: true });
+  if (destination === 'discover') loadDiscover();
+}
+
+function onboardingView() {
+  const st = onboardingState;
+  if (!st) return '<p class="spinner">Loading…</p>';
+  const progress = `
+    <p class="onboard-progress" aria-label="Step ${st.step} of 3">Step ${st.step} of 3</p>
+    <div class="onboard-bar" aria-hidden="true"><span style="width:${(st.step / 3) * 100}%"></span></div>`;
+
+  if (st.step === 1) {
+    return `
+    <div class="onboard">
+      ${progress}
+      <img class="onboard-icon" src="apple-touch-icon.png" alt="" width="112" height="112">
+      <h2>Welcome to Podcast Player by Muse</h2>
+      <p>A podcast player that runs entirely in your browser. No account,
+      no tracking: your subscriptions, progress and downloads stay on this
+      device. Bring your shows with OPML import, take them anywhere with
+      OPML export.</p>
+      <p class="muted">Setup takes about two minutes: pick topics, then
+      (optionally) connect Podcast Index, the directory that powers search.</p>
+      ${isStandalone() ? '<p class="muted">You are already running the installed app. Nice.</p>' : installStepsHtml()}
+      <div class="actions onboard-actions">
+        <button class="btn primary big" data-action="onboard-next">Get started</button>
+        <button class="btn big" data-action="onboard-import">Import OPML instead</button>
+      </div>
+      <p class="hint">Already use another podcast app? Import OPML instead
+      brings your subscriptions over and skips this setup.</p>
+    </div>`;
+  }
+
+  if (st.step === 2) {
+    const allTopics = normalizeTopics([...PRESET_TOPICS, ...st.topics]);
+    return `
+    <div class="onboard">
+      ${progress}
+      <h2>What do you want to discover?</h2>
+      <p class="muted">Tap topics to turn them on or off. Each one becomes a
+      row of shows on the Discover tab. You can change these any time in
+      Settings.</p>
+      <div class="chips" role="group" aria-label="Topics">
+        ${allTopics.map((topic) => `
+          <button type="button" class="chip ${st.topics.has(topic) ? 'on' : ''}"
+            data-action="onboard-topic" data-topic="${esc(topic)}"
+            aria-pressed="${st.topics.has(topic)}">${esc(topic)}</button>`).join('')}
+      </div>
+      <form id="onboardTopicForm" class="field">
+        <label for="onboardCustomTopic">Add your own topic</label>
+        <div class="searchbar">
+          <input type="text" id="onboardCustomTopic" placeholder="e.g. jazz, gardening, space"
+            value="${esc(st.customTopic)}" autocomplete="off" enterkeyhint="done">
+          <button class="btn" type="submit">Add</button>
+        </div>
+        <p class="hint">Separate several with commas, then tap Add (or press Enter).</p>
+      </form>
+      ${st.topicError ? `<p class="onboard-error" role="alert">${esc(st.topicError)}</p>` : ''}
+      <div class="actions onboard-actions">
+        <button class="btn big" data-action="onboard-back">Back</button>
+        <button class="btn primary big" data-action="onboard-topics-continue">Continue</button>
+        <button class="btn big" data-action="onboard-topics-skip">Skip</button>
+      </div>
+      <p class="hint">Skip keeps the starter topics: ${esc(DEFAULT_TOPICS.join(', '))}.</p>
+    </div>`;
+  }
+
+  return `
+    <div class="onboard">
+      ${progress}
+      <h2>Connect Podcast Index (free)</h2>
+      <p>Podcast Index is the open podcast directory that powers search,
+      trending and episode lists in this app. It needs a free personal
+      API key. This is the one fiddly step; follow it exactly:</p>
+      <ol class="onboard-steps">
+        <li>Tap this link to open Podcast Index in a new tab:
+          <a href="https://api.podcastindex.org/" target="_blank" rel="noopener noreferrer">api.podcastindex.org</a></li>
+        <li>Create a free account there (sign up with an email and password).</li>
+        <li>On your account page, find <strong>API Key</strong> and copy it.</li>
+        <li>Find <strong>API Secret</strong> and copy that too. The key and the
+          secret are <strong>two different values</strong> — you need both.</li>
+        <li>Come back to this tab and paste each one into its box below.</li>
+      </ol>
+      <p class="muted small">Your key and secret are stored only on this
+      device and sent only to Podcast Index. They are never included in
+      backups or exports.</p>
+      <div class="field">
+        <label for="onboardPiKey">API Key (paste here)</label>
+        <input type="password" id="onboardPiKey" autocomplete="off" value="${esc(st.piKey)}">
+      </div>
+      <div class="field">
+        <label for="onboardPiSecret">API Secret (paste here — different from the key)</label>
+        <input type="password" id="onboardPiSecret" autocomplete="off" value="${esc(st.piSecret)}">
+      </div>
+      ${st.piError ? `<p class="onboard-error" role="alert">${esc(st.piError)}</p>` : ''}
+      ${st.piTest ? `<p class="onboard-test" role="status">${esc(st.piTest)}</p>` : ''}
+      <div class="actions onboard-actions">
+        <button class="btn big" data-action="onboard-back">Back</button>
+        <button class="btn big" data-action="onboard-pi-test" ${st.testing ? 'disabled' : ''}>${st.testing ? 'Testing…' : 'Test key'}</button>
+        <button class="btn primary big" data-action="onboard-pi-save">Save &amp; finish</button>
+      </div>
+      <div class="actions onboard-actions">
+        <button class="btn big" data-action="onboard-pi-skip">Skip for now</button>
+      </div>
+      <p class="hint">Skipping is fine: the app still works, but search uses
+      the smaller Apple Podcasts directory and there is no Trending row
+      until you add a key later in Settings → Podcast Index.</p>
+    </div>`;
+}
+
+/** Read the step-3 inputs back into onboardingState (survives Back/re-render). */
+function captureOnboardingInputs() {
+  if (!onboardingState) return;
+  const key = $('#onboardPiKey');
+  const secret = $('#onboardPiSecret');
+  const custom = $('#onboardCustomTopic');
+  if (key) onboardingState.piKey = key.value;
+  if (secret) onboardingState.piSecret = secret.value;
+  if (custom) onboardingState.customTopic = custom.value;
+}
+
 function settingsView() {
   return `
     <h2>Subscriptions</h2>
@@ -1738,11 +1906,9 @@ function settingsView() {
     <h2>Install</h2>
     ${isStandalone()
       ? '<p class="muted">Running as an installed app.</p>'
-      : installPromptEvent
-        ? '<div class="actions"><button class="btn primary" data-action="install-app">Install app</button></div>'
-        : isIos()
-          ? '<p class="muted">On iPhone/iPad: tap Share, then “Add to Home Screen” to install. Installed, the app launches offline and keeps downloads on the device.</p>'
-          : '<p class="muted">Use your browser menu (“Install app” / “Add to Home Screen”) to install.</p>'}
+      : `${installPromptEvent ? '<div class="actions"><button class="btn primary" data-action="install-app">Install app</button></div>' : ''}
+         ${installStepsHtml()}
+         <p class="hint">Installed, the app launches offline and keeps downloads on the device.</p>`}
 
     <h2>Your data</h2>
     <p class="muted">Subscriptions, progress, queue and settings live in this browser's local storage. Downloaded episodes live in IndexedDB on this device. Nothing is sent anywhere except the requests needed to search directories and fetch feeds/audio. No accounts, no analytics, no tracking.</p>
@@ -1754,13 +1920,17 @@ function settingsView() {
 
     <h2>About</h2>
     <p class="muted"><strong>Podcast Player by Muse — version ${APP_VERSION}</strong></p>
-    <div class="actions"><button class="btn" data-action="check-update">Check for updates</button></div>
+    <div class="actions">
+      <button class="btn" data-action="check-update">Check for updates</button>
+      <button class="btn" data-action="run-setup">Run setup again</button>
+    </div>
+    <p class="hint">Run setup again reopens the welcome setup (topics and Podcast Index key, prefilled with your current choices).</p>
     <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads and Podcast Index key are kept.</p>
     <p class="muted">Static PWA — no server of its own. With a Podcast Index API key saved above, search, trending, and episode lists come directly from Podcast Index. Without one, search and trending call Podcast Robot; if that service rejects browser calls, search falls back to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
 // ------------------------------------------------------------------ render
-const TITLES = { library: 'Podcasts', discover: 'Discover', downloads: 'Downloads', settings: 'Settings', show: 'Show', episode: 'Episode' };
+const TITLES = { library: 'Podcasts', discover: 'Discover', downloads: 'Downloads', settings: 'Settings', show: 'Show', episode: 'Episode', onboarding: 'Welcome' };
 
 function render() {
   const tabForRoute = ['library', 'discover', 'downloads', 'settings'].includes(route.name) ? route.name : null;
@@ -1779,7 +1949,9 @@ function render() {
   const activeValue = activeId ? document.activeElement.value : null;
   const activeStart = activeId ? document.activeElement.selectionStart : null;
 
-  viewEl.innerHTML = route.name === 'library' ? libraryView()
+  document.body.classList.toggle('onboarding-active', route.name === 'onboarding');
+  viewEl.innerHTML = route.name === 'onboarding' ? onboardingView()
+    : route.name === 'library' ? libraryView()
     : route.name === 'discover' ? discoverView()
     : route.name === 'downloads' ? downloadsView()
     : route.name === 'settings' ? settingsView()
@@ -1919,6 +2091,115 @@ async function handleAction(action, el) {
       location.reload();
       break;
     }
+    case 'run-setup': startOnboarding(); break;
+    case 'onboard-next': {
+      captureOnboardingInputs();
+      onboardingState.step = Math.min(3, onboardingState.step + 1);
+      render(); window.scrollTo(0, 0);
+      break;
+    }
+    case 'onboard-back': {
+      captureOnboardingInputs();
+      onboardingState.step = Math.max(1, onboardingState.step - 1);
+      onboardingState.piError = '';
+      onboardingState.topicError = '';
+      render(); window.scrollTo(0, 0);
+      break;
+    }
+    case 'onboard-import': {
+      // Existing OPML flow; importing counts as set up.
+      settings.onboarded = true;
+      saveSettings();
+      onboardingState = null;
+      routeStack.length = 0;
+      navigate({ name: 'library' }, { replace: true });
+      $('#opmlFile').click();
+      break;
+    }
+    case 'onboard-topic': {
+      captureOnboardingInputs();
+      const topic = el.dataset.topic;
+      if (onboardingState.topics.has(topic)) onboardingState.topics.delete(topic);
+      else onboardingState.topics.add(topic);
+      onboardingState.topicError = '';
+      render();
+      break;
+    }
+    case 'onboard-topics-continue': {
+      captureOnboardingInputs();
+      const topics = normalizeTopics([...onboardingState.topics]);
+      if (!topics.length) {
+        onboardingState.topicError = 'Pick at least one topic, or tap Skip to keep the starter topics.';
+        render();
+        break;
+      }
+      settings.topics = topics;
+      saveSettings();
+      discoverState.topics.clear();
+      onboardingState.step = 3;
+      render(); window.scrollTo(0, 0);
+      break;
+    }
+    case 'onboard-topics-skip': {
+      captureOnboardingInputs();
+      settings.topics = [...DEFAULT_TOPICS];
+      saveSettings();
+      discoverState.topics.clear();
+      onboardingState.topics = new Set(DEFAULT_TOPICS);
+      onboardingState.step = 3;
+      render(); window.scrollTo(0, 0);
+      break;
+    }
+    case 'onboard-pi-test': {
+      captureOnboardingInputs();
+      const apiKey = onboardingState.piKey.trim();
+      const apiSecret = onboardingState.piSecret.trim();
+      onboardingState.piError = '';
+      if (!apiKey || !apiSecret) {
+        onboardingState.piTest = '';
+        onboardingState.piError = 'Paste both the API Key and the API Secret first — they are two different values.';
+        render();
+        break;
+      }
+      onboardingState.testing = true;
+      onboardingState.piTest = 'Testing…';
+      render();
+      try {
+        await createPodcastIndexClient({ apiKey, apiSecret }).trending(1);
+        onboardingState.piTest = 'That worked. Your key and secret are correct — tap Save & finish.';
+      } catch (e) {
+        onboardingState.piTest = `That did not work (${e.message}). Check that the Key and Secret are not swapped or mixed up, then test again. You can also Skip for now and add them later in Settings.`;
+      }
+      onboardingState.testing = false;
+      if (route.name === 'onboarding') render();
+      break;
+    }
+    case 'onboard-pi-save': {
+      captureOnboardingInputs();
+      const apiKey = onboardingState.piKey.trim();
+      const apiSecret = onboardingState.piSecret.trim();
+      if (!apiKey || !apiSecret) {
+        onboardingState.piError = 'Both boxes need a value: paste the API Key in the first box and the API Secret (a different value) in the second. Or tap Skip for now.';
+        render();
+        break;
+      }
+      settings.piApiKey = apiKey;
+      settings.piApiSecret = apiSecret;
+      saveSettings();
+      discoverState.trending = null;
+      discoverState.trendingError = '';
+      discoverState.topics.clear();
+      episodeCache.clear();
+      toast('Podcast Index connected. Welcome aboard.');
+      finishOnboarding('discover');
+      break;
+    }
+    case 'onboard-pi-skip': {
+      captureOnboardingInputs();
+      toast('No problem — add a Podcast Index key any time in Settings.');
+      finishOnboarding('library');
+      break;
+    }
     case 'save-pi': {
       settings.piApiKey = $('#piApiKeyInput').value.trim();
       settings.piApiSecret = $('#piApiSecretInput').value.trim();
@@ -1960,10 +2241,16 @@ async function handleAction(action, el) {
       subscriptions = []; progress = {}; played = new Set(); queue = [];
       latestByFeed = {}; ackedLatest = {}; lastCheckAt = null;
       downloadedKeys.clear(); downloadsList = [];
+      settings = {
+        topics: [...DEFAULT_TOPICS], skipBack: 15, skipForward: 30, speed: 1,
+        autoCheck: true, backgroundCheck: true,
+        piApiKey: '', piApiSecret: '', onboarded: false,
+      };
+      discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '' };
+      episodeCache.clear();
       mirrorToIdb();
       toast('All local data erased.');
-      routeStack.length = 0;
-      navigate({ name: 'library' }, { replace: true });
+      startOnboarding();
       break;
     }
     case 'queue-play': {
@@ -2016,6 +2303,17 @@ document.addEventListener('submit', async (e) => {
       discoverState.note = `Search failed: ${err.message}`;
     }
     render();
+  }
+  if (e.target.id === 'onboardTopicForm') {
+    captureOnboardingInputs();
+    for (const topic of parseTopicInput($('#onboardCustomTopic').value)) {
+      onboardingState.topics.add(topic);
+    }
+    onboardingState.customTopic = '';
+    onboardingState.topicError = '';
+    render();
+    $('#onboardCustomTopic')?.focus();
+    return;
   }
   if (e.target.id === 'addFeedForm') {
     const feedUrl = $('#addFeedUrl').value.trim();
@@ -2137,6 +2435,23 @@ if (isIos()) $('#volumeWrap').classList.add('hidden'); // iOS ignores web volume
 
 // -------------------------------------------------------------------- init
 async function init() {
+  // First-run onboarding: only truly fresh installs see it. Anyone with
+  // subscriptions, progress, played episodes, or a Podcast Index key is
+  // an existing user and is marked onboarded silently.
+  if (shouldShowOnboarding(settings, { subscriptions, progress, played })) {
+    onboardingState = {
+      step: 1,
+      topics: new Set(normalizeTopics(settings.topics?.length ? settings.topics : DEFAULT_TOPICS)),
+      customTopic: '',
+      piKey: settings.piApiKey || '',
+      piSecret: settings.piApiSecret || '',
+      piTest: '', piError: '', topicError: '', testing: false,
+    };
+    route = { name: 'onboarding' };
+  } else if (!settings.onboarded) {
+    settings.onboarded = true;
+    saveSettings();
+  }
   $('#speedSel').value = String(settings.speed || 1);
   audio.playbackRate = settings.speed || 1;
   skipLabels();

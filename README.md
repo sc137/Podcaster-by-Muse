@@ -8,6 +8,17 @@ served; it is designed for GitHub Pages at
 <https://sc137.github.io/Podcaster-by-Muse/> (all paths are relative, so
 the subpath works).
 
+## First-run setup
+
+New installs get a short onboarding: welcome with install instructions
+for the detected platform (Windows, Android, iOS, macOS), topic picks
+for Discover, and a step-by-step walkthrough for getting a free
+Podcast Index API key + secret (with a Test button; skipping is fine —
+search then uses the Apple Podcasts directory until a key is added in
+Settings). Existing users are never forced through it; Settings →
+About → "Run setup again" reopens it any time. Importing an OPML file
+from the welcome step also skips setup.
+
 ## Features
 
 - **Library** — subscriptions, latest episode per show with NEW badges,
@@ -205,6 +216,7 @@ no seeded subscriptions.
 | `util.js` | Pure formatting/timecode helpers (browser + Node) |
 | `apple.js` | Pure Apple lookup mapping/feed-URL matching (browser + Node) |
 | `podcastindex.js` | Podcast Index API client, bring-your-own-key (browser + Node) |
+| `onboarding.js` | First-run setup logic: show/skip decision, platform detection, install instructions |
 | `sw.js` | Service worker: shell cache + Periodic Background Sync checks |
 | `manifest.webmanifest`, `icon.svg`, `icon-maskable.svg` | Installability |
 | `tests/` | `node --test` suites |
