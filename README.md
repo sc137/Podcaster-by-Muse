@@ -1,8 +1,9 @@
 # Podcast Player by Muse
 
 A local-first podcast player that runs entirely in the browser as an
-installable PWA. **Static files only** — no server, no accounts, no API keys,
-no analytics, no tracking, no build step. Host it anywhere static files are
+installable PWA. **Static files only** — no server, no accounts,
+no analytics, no tracking, no build step. An optional Podcast Index API
+key (your own, see below) can be pasted into Settings; nothing requires one. Host it anywhere static files are
 served; it is designed for GitHub Pages at
 <https://sc137.github.io/Podcaster-by-Muse/> (all paths are relative, so
 the subpath works).
@@ -44,17 +45,32 @@ the subpath works).
 
 There is no backend. The browser talks directly to:
 
-1. **Podcast Robot** (<https://podcastindexrobot.com/mcp>, part of Podcast
+1. **Podcast Index API** (<https://api.podcastindex.org>) — search,
+   trending, episode lists, funding info, when you paste a free API key
+   and secret into Settings (bring-your-own-key). The API sends CORS
+   headers that allow direct browser calls (verified 2026-12-23). A shared
+   secret cannot be embedded in a public static site, which is why the key
+   is yours: it is stored only in this browser's `localStorage`, sent only
+   to Podcast Index, and excluded from JSON backup exports (and never
+   restored from one). Auth is the documented
+   `Authorization: sha1(apiKey + apiSecret + unixTime)` header scheme;
+   browsers forbid setting a custom `User-Agent`, so the browser's own is
+   sent. This path has not yet been verified against the live API with a
+   real key.
+2. **Podcast Robot** (<https://podcastindexrobot.com/mcp>, part of Podcast
    Index) — search, trending, episode lists, funding info. No auth, no key.
    Calls are throttled to stay under its ~60 requests/minute limit.
-2. **Each show's RSS feed and audio host** — episodes, notes, chapters,
+3. **Each show's RSS feed and audio host** — episodes, notes, chapters,
    transcripts, downloads, streaming.
-3. **Apple Podcasts search/lookup API** — search fallback, and episode-list
+4. **Apple Podcasts search/lookup API** — search fallback, and episode-list
    fallback when a feed cannot be read from the browser (see below).
    Lookup results are cached locally for 30 minutes.
 
-Episode lists are tried in that order: Podcast Robot, then direct RSS,
-then Apple lookup (`lookup?id=<collectionId>&entity=podcastEpisode`).
+Search uses Podcast Index first when a key is configured, then Podcast
+Robot, then Apple. Episode lists are tried in this order: Podcast Robot,
+then direct RSS (richest data), then Podcast Index episodes (when
+configured), then Apple lookup
+(`lookup?id=<collectionId>&entity=podcastEpisode`).
 Apple collection IDs are stored on subscriptions when known from Apple
 search; for OPML-imported or add-by-URL shows the app resolves the ID by
 searching Apple by title and accepting only an exact feed-URL match
@@ -99,9 +115,11 @@ the requests above.
   (`403 Invalid Origin header` — typical MCP DNS-rebinding protection), so
   direct calls from a web page fail today. The app detects this, explains
   it in the UI, and falls back: search/topic rows use the Apple Podcasts
-  directory, episodes come from RSS or Apple lookup. Trending (Podcast
-  Robot only) is unavailable until the service allows browser origins;
-  if/when it does, the app uses it automatically with no code change.
+  directory, episodes come from RSS or Apple lookup. Trending needs either
+  Podcast Robot browser access or a Podcast Index API key in Settings;
+  with a key, search/trending/episodes come from Podcast Index directly.
+  If/when Podcast Robot allows browser origins, the app uses it
+  automatically with no code change.
 - **CORS:** some feed and audio hosts do not send
   `Access-Control-Allow-Origin` (e.g. `feeds.twit.tv`), so the browser
   cannot read those feeds directly. Episode lists for such shows now come
@@ -143,10 +161,12 @@ node --test
 ```
 
 Covers OPML parse/generate round-trip (nested outlines, XML escaping,
-dedupe/merge), timecode/format helpers, and the Apple fallback helpers
-(feed-URL matching, lookup-episode mapping, cache freshness). `opml.js`,
-`util.js` and `apple.js` are pure modules shared by the browser app and
-the Node tests.
+dedupe/merge), timecode/format helpers, the Apple fallback helpers
+(feed-URL matching, lookup-episode mapping, cache freshness), and the
+Podcast Index client (auth hash, feed/episode mapping, request
+headers/URLs, 401 handling — with a stubbed fetch, not a live key).
+`opml.js`, `util.js`, `apple.js` and `podcastindex.js` are pure modules
+shared by the browser app and the Node tests.
 
 ## Deploy to GitHub Pages
 
@@ -184,6 +204,7 @@ no seeded subscriptions.
 | `opml.js` | Pure OPML parse/generate/merge (browser + Node) |
 | `util.js` | Pure formatting/timecode helpers (browser + Node) |
 | `apple.js` | Pure Apple lookup mapping/feed-URL matching (browser + Node) |
+| `podcastindex.js` | Podcast Index API client, bring-your-own-key (browser + Node) |
 | `sw.js` | Service worker: shell cache + Periodic Background Sync checks |
 | `manifest.webmanifest`, `icon.svg`, `icon-maskable.svg` | Installability |
 | `tests/` | `node --test` suites |

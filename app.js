@@ -3,20 +3,26 @@
 // localStorage / IndexedDB on this device.
 //
 // Data sources, in order of preference:
-//   1. Podcast Robot MCP (https://podcastindexrobot.com/mcp) — search,
-//      trending, episode lists, funding info. NOTE: as of 2026-12-23 the
-//      server rejects browser Origin headers (403 "Invalid Origin header"),
-//      so direct calls from a web page fail. The app detects that and falls
-//      back automatically. This app is static files only: no server, no
-//      proxy, no push backend of its own.
-//   2. Each show's RSS feed directly (richest data: full show notes,
+//   1. Podcast Index API directly (https://api.podcastindex.org) when the
+//      user has pasted a free API key+secret into Settings (bring-your-own-
+//      key; stored only in localStorage, excluded from JSON backups).
+//      Search, trending, episode lists, funding info. The API sends CORS
+//      headers allowing browser calls (verified 2026-12-23).
+//   2. Podcast Robot MCP (https://podcastindexrobot.com/mcp) — same data,
+//      no key. NOTE: as of 2026-12-23 the server rejects browser Origin
+//      headers (403 "Invalid Origin header"), so direct calls from a web
+//      page fail. The app detects that and falls back automatically. This
+//      app is static files only: no server, no proxy, no push backend.
+//   3. Each show's RSS feed directly (richest data: full show notes,
 //      chapters, transcripts, persons) when the feed host allows CORS.
-//   3. Apple Podcasts search/lookup API (CORS-enabled) for search and,
+//      For episode lists RSS is tried before the directory fallbacks.
+//   4. Apple Podcasts search/lookup API (CORS-enabled) for search and,
 //      when RSS is CORS-blocked, episode lists. Apple episodes lack the
 //      RSS-only extras; the UI says so when this fallback serves a list.
 
 import { parseOPML, generateOPML, mergeSubscriptions, normalizeFeedUrl } from './opml.js';
 import { findAppleMatch, appleIdOf, mapAppleLookup, isCacheFresh } from './apple.js';
+import { createPodcastIndexClient } from './podcastindex.js';
 import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -47,6 +53,8 @@ let settings = Object.assign({
   speed: 1,
   autoCheck: true,
   backgroundCheck: true,
+  piApiKey: '',
+  piApiSecret: '',
 }, LS.get('settings', {}));
 let progress = LS.get('progress', {});       // episodeKey -> {pos, dur, updatedAt, ep, show}
 let played = new Set(LS.get('played', []));  // episodeKeys
@@ -132,6 +140,17 @@ function prefs() {
     topics: settings.topics,
     follows: subscriptions.map((s) => s.feedId || s.feedUrl).filter(Boolean),
   };
+}
+
+// ------------------------------------------- Podcast Index (bring your own key)
+function piConfigured() {
+  return Boolean(settings.piApiKey?.trim() && settings.piApiSecret?.trim());
+}
+function piClient() {
+  return createPodcastIndexClient({
+    apiKey: settings.piApiKey.trim(),
+    apiSecret: settings.piApiSecret.trim(),
+  });
 }
 
 function normalizeShow(raw) {
@@ -286,22 +305,32 @@ async function appleEpisodes(showHint, { force = false } = {}) {
 
 /** Search shows. Returns { shows, source, note }. */
 async function searchShows(query, limit = 25) {
+  let piNote = '';
+  if (piConfigured()) {
+    try {
+      const shows = await piClient().searchByTerm(query, limit);
+      return { shows, source: 'Podcast Index', note: '' };
+    } catch (piErr) {
+      piNote = `Podcast Index search failed (${piErr.message}) `;
+    }
+  }
   try {
     const data = await robotCall('search_podcasts', { query, mode: 'term', max_results: limit, prefs: prefs() });
-    return { shows: (data.feeds || []).map(normalizeShow).filter((s) => s.feedUrl), source: 'Podcast Robot', note: '' };
+    return { shows: (data.feeds || []).map(normalizeShow).filter((s) => s.feedUrl), source: 'Podcast Robot', note: piNote };
   } catch (robotErr) {
     const shows = await itunesSearch(query, limit);
     return {
       shows,
       source: 'Apple Podcasts',
-      note: robotErr.kind === 'origin'
+      note: piNote + (robotErr.kind === 'origin'
         ? 'Podcast Robot does not accept direct browser calls yet, so search is using the Apple Podcasts directory. '
-        : `Podcast Robot search failed (${robotErr.message}); using Apple Podcasts instead.`,
+        : `Podcast Robot search failed (${robotErr.message}); using Apple Podcasts instead.`),
     };
   }
 }
 
 async function trendingShows(limit = 20) {
+  if (piConfigured()) return piClient().trending(limit);
   const data = await robotCall('trending', { language: 'en', since: '3d', max_results: limit, prefs: prefs() });
   return (data.feeds || []).map(normalizeShow).filter((s) => s.feedUrl);
 }
@@ -423,7 +452,8 @@ const episodeCache = new Map(); // feedUrl -> {show, episodes, source, rssError}
  * Episodes for a show, in fallback order:
  *   1. Podcast Robot (skipped instantly once its Origin rejection is seen)
  *   2. Direct RSS (richest: full notes, chapters, transcripts, persons)
- *   3. Apple Podcasts lookup (CORS-enabled; no RSS-only extras)
+ *   3. Podcast Index API episodes (only when the user configured a key)
+ *   4. Apple Podcasts lookup (CORS-enabled; no RSS-only extras)
  * Returns { show, episodes, source, rssError }. rssError is set whenever
  * the RSS feed itself could not be read, so the UI can explain why
  * notes/chapters/transcripts are missing even when a fallback served
@@ -472,7 +502,39 @@ async function loadShow(showHint, { force = false } = {}) {
     errors.push(`RSS: ${e.message}`);
   }
 
-  // 3. Apple Podcasts lookup.
+  // 3. Podcast Index API, when the user configured a key.
+  if (piConfigured()) {
+    try {
+      const client = piClient();
+      const episodes = await client.episodesByFeedUrl(feedUrl, showHint, 100);
+      if (episodes.length) {
+        const merged = { ...showHint };
+        // Enrich gaps (funding, feedId, itunesId, image, author, ...) from
+        // the Podcast Index record; best-effort, never blocks episodes.
+        if (!merged.feedId || !merged.funding || !merged.image || !merged.author) {
+          try {
+            const piShow = await client.podcastByFeedUrl(feedUrl);
+            if (piShow) {
+              for (const field of ['feedId', 'podcastGuid', 'funding', 'itunesId', 'image', 'author', 'description', 'link', 'categories', 'episodeCount']) {
+                if ((!merged[field] || (Array.isArray(merged[field]) && !merged[field].length)) && piShow[field]) {
+                  merged[field] = piShow[field];
+                }
+              }
+              if (!merged.title || merged.title === feedUrl) merged.title = piShow.title;
+            }
+          } catch { /* enrichment is best-effort */ }
+        }
+        const result = { show: merged, episodes, source: 'Podcast Index', rssError };
+        episodeCache.set(feedUrl, result);
+        return result;
+      }
+      errors.push('Podcast Index: no episodes returned');
+    } catch (e) {
+      errors.push(`Podcast Index: ${e.message}`);
+    }
+  }
+
+  // 4. Apple Podcasts lookup.
   try {
     const { track, episodes, itunesId } = await appleEpisodes(showHint, { force });
     const appleShow = track ? normalizeShow(track) : null;
@@ -1031,7 +1093,7 @@ async function loadDiscover() {
       .then((shows) => { discoverState.trending = shows; registerShows(shows); if (route.name === 'discover') render(); })
       .catch((e) => {
         discoverState.trendingError = e.kind === 'origin'
-          ? 'Trending needs Podcast Robot, which does not accept direct browser calls yet. Topic rows below use the Apple Podcasts directory. '
+          ? 'Trending needs Podcast Robot, which does not accept direct browser calls yet. Add a free Podcast Index API key in Settings to enable trending. Topic rows below use the Apple Podcasts directory. '
           : `Trending unavailable: ${e.message}`;
         if (route.name === 'discover') render();
       });
@@ -1413,10 +1475,20 @@ async function runEnrichment() {
     try {
       let enriched = null;
       if (!(sub.image && sub.author && sub.description)) {
-        try {
-          const data = await robotCall('get_podcast', { feed: feedUrl, prefs: prefs() });
-          enriched = normalizeShow(data.feed || data);
-        } catch { /* fall through to RSS / Apple */ }
+        if (piConfigured()) {
+          try {
+            enriched = await piClient().podcastByFeedUrl(feedUrl);
+          } catch { /* fall through to Robot / RSS / Apple */ }
+        }
+        if (!enriched?.image) {
+          try {
+            const data = await robotCall('get_podcast', { feed: feedUrl, prefs: prefs() });
+            const robotShow = Object.fromEntries(
+              Object.entries(normalizeShow(data.feed || data) || {}).filter(([, v]) => v),
+            );
+            enriched = { ...(enriched || {}), ...robotShow };
+          } catch { /* fall through to RSS / Apple */ }
+        }
         if (!enriched?.image) {
           try {
             const { show } = await fetchRss(feedUrl);
@@ -1540,12 +1612,14 @@ function exportOpml() {
 }
 
 function exportBackup() {
+  // Podcast Index credentials never leave the device in a backup file.
+  const { piApiKey, piApiSecret, ...safeSettings } = settings;
   const backup = {
     app: 'podcast-player-by-Muse',
     version: 1,
     exportedAt: new Date().toISOString(),
     subscriptions,
-    settings,
+    settings: safeSettings,
     progress,
     played: [...played],
     queue,
@@ -1568,7 +1642,11 @@ async function importBackupText(text) {
   // Restore full metadata for the merged-in shows.
   const byUrl = new Map(backup.subscriptions.map((s) => [normalizeFeedUrl(s.feedUrl), s]));
   subscriptions = merged.map((s) => ({ ...s, ...(byUrl.get(normalizeFeedUrl(s.feedUrl)) || {}) }));
-  if (backup.settings) settings = { ...settings, ...backup.settings };
+  if (backup.settings) {
+    // Never restore Podcast Index credentials from a file.
+    const { piApiKey, piApiSecret, ...restoredSettings } = backup.settings;
+    settings = { ...settings, ...restoredSettings };
+  }
   if (backup.progress) progress = { ...backup.progress, ...progress };
   if (Array.isArray(backup.played)) played = new Set([...played, ...backup.played]);
   if (Array.isArray(backup.queue) && !queue.length) queue = backup.queue;
@@ -1612,6 +1690,26 @@ function settingsView() {
       </div>
     </form>
 
+    <h2>Podcast Index</h2>
+    <p class="muted small">Optional. Paste a free API key and secret from
+      <a href="https://api.podcastindex.org/" target="_blank" rel="noopener noreferrer">api.podcastindex.org</a>
+      to enable search, trending, and episode lists directly from Podcast Index.
+      The key and secret are stored only on this device (local storage), are
+      sent only to Podcast Index, and are excluded from JSON backups.
+      Status: ${piConfigured() ? 'configured' : 'not configured'}.</p>
+    <div class="field">
+      <label for="piApiKeyInput">Podcast Index API key</label>
+      <input type="password" id="piApiKeyInput" autocomplete="off" value="${esc(settings.piApiKey || '')}">
+    </div>
+    <div class="field">
+      <label for="piApiSecretInput">Podcast Index API secret</label>
+      <input type="password" id="piApiSecretInput" autocomplete="off" value="${esc(settings.piApiSecret || '')}">
+    </div>
+    <div class="actions">
+      <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
+      <button class="btn" data-action="clear-pi">Clear</button>
+    </div>
+
     <h2>Discover</h2>
     <div class="field">
       <label for="topicsInput">Topic rows (one per line)</label>
@@ -1654,7 +1752,7 @@ function settingsView() {
     </div>
 
     <h2>About</h2>
-    <p class="muted">Static PWA — no server of its own. Search and trending call Podcast Robot (Podcast Index) directly from your browser; if that service rejects browser calls, search falls back to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then from Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
+    <p class="muted">Static PWA — no server of its own. With a Podcast Index API key saved above, search, trending, and episode lists come directly from Podcast Index. Without one, search and trending call Podcast Robot; if that service rejects browser calls, search falls back to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
 // ------------------------------------------------------------------ render
@@ -1797,6 +1895,30 @@ async function handleAction(action, el) {
       saveSettings();
       skipLabels();
       toast(`Skip back ${settings.skipBack}s, forward ${settings.skipForward}s.`);
+      break;
+    }
+    case 'save-pi': {
+      settings.piApiKey = $('#piApiKeyInput').value.trim();
+      settings.piApiSecret = $('#piApiSecretInput').value.trim();
+      saveSettings();
+      discoverState.trending = null;
+      discoverState.trendingError = '';
+      episodeCache.clear();
+      toast(piConfigured()
+        ? 'Podcast Index key saved on this device. Search, trending and episodes will use Podcast Index.'
+        : 'Podcast Index key cleared (both key and secret are needed).');
+      render();
+      break;
+    }
+    case 'clear-pi': {
+      settings.piApiKey = '';
+      settings.piApiSecret = '';
+      saveSettings();
+      discoverState.trending = null;
+      discoverState.trendingError = '';
+      episodeCache.clear();
+      toast('Podcast Index key and secret cleared from this device.');
+      render();
       break;
     }
     case 'install-app': {
