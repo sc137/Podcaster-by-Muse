@@ -1,0 +1,2039 @@
+// Podcast Robot Player — a local-first podcast PWA.
+// No build step, no accounts, no analytics. All user data stays in
+// localStorage / IndexedDB on this device.
+//
+// Data sources, in order of preference:
+//   1. Podcast Robot MCP (https://podcastindexrobot.com/mcp) — search,
+//      trending, episode lists, funding info. NOTE: as of 2026-12-23 the
+//      server rejects browser Origin headers (403 "Invalid Origin header"),
+//      so direct calls from a web page fail. The app detects that and falls
+//      back automatically. This app is static files only: no server, no
+//      proxy, no push backend of its own.
+//   2. Each show's RSS feed directly (richest data: full show notes,
+//      chapters, transcripts, persons) when the feed host allows CORS.
+//   3. Apple Podcasts search/lookup API (CORS-enabled) for search and,
+//      when RSS is CORS-blocked, episode lists. Apple episodes lack the
+//      RSS-only extras; the UI says so when this fallback serves a list.
+
+import { parseOPML, generateOPML, mergeSubscriptions, normalizeFeedUrl } from './opml.js';
+import { findAppleMatch, appleIdOf, mapAppleLookup, isCacheFresh } from './apple.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp } from './util.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const viewEl = $('#view');
+const audio = $('#audio');
+
+const DEFAULT_ROBOT_ENDPOINT = 'https://podcastindexrobot.com/mcp';
+const DEFAULT_TOPICS = ['technology', 'artificial intelligence', 'cyber security', 'macOS', 'TWiT'];
+
+// ---------------------------------------------------------------- storage
+const LS = {
+  get(key, fallback) {
+    try {
+      const raw = localStorage.getItem(`prp.${key}`);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(`prp.${key}`, JSON.stringify(value)); } catch { /* quota: keep running */ }
+  },
+};
+
+let subscriptions = LS.get('subscriptions', []);
+let settings = Object.assign({
+  topics: DEFAULT_TOPICS,
+  skipBack: 15,
+  skipForward: 30,
+  speed: 1,
+  autoCheck: true,
+  backgroundCheck: true,
+}, LS.get('settings', {}));
+let progress = LS.get('progress', {});       // episodeKey -> {pos, dur, updatedAt, ep, show}
+let played = new Set(LS.get('played', []));  // episodeKeys
+let queue = LS.get('queue', []);             // [{ep, show}]
+let latestByFeed = LS.get('latest', {});     // feedUrl -> episode snapshot
+let ackedLatest = LS.get('ackedLatest', {}); // feedUrl -> episodeKey last seen in Library
+let lastCheckAt = LS.get('lastCheckAt', null);
+
+const saveSubs = () => { LS.set('subscriptions', subscriptions); mirrorToIdb(); };
+const saveSettings = () => LS.set('settings', settings);
+const saveProgress = () => LS.set('progress', progress);
+const savePlayed = () => LS.set('played', [...played]);
+const saveQueue = () => LS.set('queue', queue);
+const saveLatest = () => { LS.set('latest', latestByFeed); mirrorToIdb(); };
+
+function toast(msg, ms = 3600) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+// ------------------------------------------------------------- API layer
+let robotInitPromise = null;
+let robotBlocked = false; // server rejected our Origin; stop retrying this session
+let robotLastCallAt = 0;
+let robotChain = Promise.resolve();
+
+function robotCall(tool, args = {}) {
+  // Serialize + throttle: the service allows ~60 requests/minute.
+  const run = async () => {
+    if (robotBlocked) throw Object.assign(new Error('Podcast Robot is not reachable from a browser (Origin rejected).'), { kind: 'origin' });
+    const wait = Math.max(0, robotLastCallAt + 1050 - Date.now());
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    robotLastCallAt = Date.now();
+    const endpoint = DEFAULT_ROBOT_ENDPOINT;
+    const post = async (payload) => {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 403) {
+        const text = await res.text().catch(() => '');
+        if (/origin/i.test(text)) {
+          robotBlocked = true;
+          throw Object.assign(new Error('Podcast Robot rejected this browser origin (403).'), { kind: 'origin' });
+        }
+        throw new Error(`Podcast Robot returned 403.`);
+      }
+      if (!res.ok) throw new Error(`Podcast Robot returned HTTP ${res.status}.`);
+      return res.json();
+    };
+    if (!robotInitPromise) {
+      robotInitPromise = post({
+        jsonrpc: '2.0', id: 0, method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'podcast-robot-player', version: '1.0.0' } },
+      }).catch((e) => { robotInitPromise = null; throw e; });
+    }
+    await robotInitPromise;
+    const data = await post({ jsonrpc: '2.0', id: Date.now() % 1e9, method: 'tools/call', params: { name: tool, arguments: args } });
+    if (data.error) throw new Error(data.error.message || 'Podcast Robot error.');
+    const result = data.result || {};
+    if (result.structuredContent) {
+      if (result.structuredContent.error) throw new Error(result.structuredContent.error);
+      return result.structuredContent;
+    }
+    const text = result.content?.[0]?.text;
+    if (text) {
+      const parsed = JSON.parse(text);
+      if (parsed.error) throw new Error(parsed.error);
+      return parsed;
+    }
+    throw new Error('Empty response from Podcast Robot.');
+  };
+  robotChain = robotChain.then(run, run);
+  return robotChain;
+}
+
+function prefs() {
+  return {
+    topics: settings.topics,
+    follows: subscriptions.map((s) => s.feedId || s.feedUrl).filter(Boolean),
+  };
+}
+
+function normalizeShow(raw) {
+  if (!raw) return null;
+  return {
+    feedId: raw.feedId ?? null,
+    podcastGuid: raw.podcastGuid || '',
+    title: raw.title || raw.collectionName || 'Untitled show',
+    author: raw.author || raw.artistName || '',
+    feedUrl: raw.feedUrl || '',
+    link: raw.link || raw.collectionViewUrl || '',
+    description: stripHtml(raw.description || ''),
+    image: raw.image || raw.artworkUrl600 || raw.artworkUrl100 || '',
+    language: raw.language || '',
+    categories: raw.categories || (raw.genres ? raw.genres : []),
+    episodeCount: raw.episodeCount ?? raw.trackCount ?? null,
+    newestEpisode: raw.newestEpisode || raw.releaseDate || '',
+    itunesId: raw.itunesId ?? raw.collectionId ?? null,
+    explicit: Boolean(raw.explicit),
+    funding: raw.funding && raw.funding.url ? { url: raw.funding.url, message: raw.funding.message || '' } : null,
+  };
+}
+
+function normalizeEpisode(raw, show) {
+  return {
+    episodeId: raw.episodeId ?? null,
+    guid: raw.guid || '',
+    title: raw.title || 'Untitled episode',
+    feedUrl: raw.feedUrl || show?.feedUrl || '',
+    published: raw.published || raw.pubDate || '',
+    durationSec: raw.durationSec ?? null,
+    description: raw.description || '',
+    audioUrl: raw.audioUrl || '',
+    audioType: raw.audioType || '',
+    link: raw.link || '',
+    image: raw.image || show?.image || '',
+    episodeNumber: raw.episodeNumber ?? null,
+    persons: raw.persons || [],
+  };
+}
+
+async function itunesSearch(term, limit = 25) {
+  const url = `https://itunes.apple.com/search?media=podcast&entity=podcast&limit=${limit}&term=${encodeURIComponent(term)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Apple Podcasts search returned HTTP ${res.status}.`);
+  const data = await res.json();
+  return (data.results || []).map(normalizeShow).filter((s) => s.feedUrl);
+}
+
+// ------------------------------------------- Apple lookup episode fallback
+// Lookup results are cached in localStorage (30 min) and in-flight requests
+// deduped, to stay friendly to Apple's rate limits. Resolution of a feed
+// URL to an Apple collectionId is cached too (including "no confident
+// match", for a day) so OPML libraries do not re-search on every check.
+const APPLE_LOOKUP_TTL = 30 * 60 * 1000;
+const APPLE_RESOLVE_TTL = 24 * 60 * 60 * 1000;
+let appleLookupCache = LS.get('appleLookupCache', {});   // itunesId -> {at, track, episodes}
+let appleResolveCache = LS.get('appleResolveCache', {}); // feedUrl -> {at, itunesId|null}
+const appleInFlight = new Map(); // cache key -> promise
+
+function pruneAppleCache() {
+  const entries = Object.entries(appleLookupCache).sort((a, b) => b[1].at - a[1].at);
+  if (entries.length > 30) appleLookupCache = Object.fromEntries(entries.slice(0, 30));
+  LS.set('appleLookupCache', appleLookupCache);
+}
+
+/** Persist a resolved itunesId (and any Apple metadata) on the subscription. */
+function persistItunesId(feedUrl, itunesId, appleShow = null) {
+  if (!itunesId) return;
+  const idx = subscriptions.findIndex((s) => normalizeFeedUrl(s.feedUrl) === normalizeFeedUrl(feedUrl));
+  if (idx >= 0 && subscriptions[idx].itunesId !== itunesId) {
+    subscriptions[idx] = { ...subscriptions[idx], itunesId };
+    // Fill gaps only; never overwrite metadata the user/feed already gave.
+    if (appleShow) {
+      for (const field of ['author', 'image', 'description', 'link']) {
+        if (!subscriptions[idx][field] && appleShow[field]) subscriptions[idx][field] = appleShow[field];
+      }
+    }
+    saveSubs();
+  }
+  const registered = showRegistry.get(feedUrl);
+  if (registered) registered.itunesId = itunesId;
+}
+
+/**
+ * Resolve a show's Apple collectionId. Known id wins; otherwise search
+ * Apple by title and accept only an exact feedUrl match (scheme/trailing
+ * slash normalized). No confident match -> null, never a guess.
+ */
+async function resolveItunesId(show) {
+  if (show?.itunesId) return show.itunesId;
+  const feedUrl = show?.feedUrl;
+  if (!feedUrl) return null;
+  const sub = subscriptions.find((s) => normalizeFeedUrl(s.feedUrl) === normalizeFeedUrl(feedUrl));
+  if (sub?.itunesId) return sub.itunesId;
+  const cached = appleResolveCache[feedUrl];
+  if (isCacheFresh(cached, Date.now(), APPLE_RESOLVE_TTL)) return cached.itunesId;
+  const title = (show.title || sub?.title || '').trim();
+  if (!title || title === feedUrl) return null;
+  const key = `resolve:${feedUrl}`;
+  if (!appleInFlight.has(key)) {
+    appleInFlight.set(key, (async () => {
+      const results = await itunesSearch(title, 25);
+      const match = findAppleMatch(results, feedUrl);
+      const itunesId = appleIdOf(match);
+      appleResolveCache[feedUrl] = { at: Date.now(), itunesId };
+      LS.set('appleResolveCache', appleResolveCache);
+      if (itunesId) persistItunesId(feedUrl, itunesId, match);
+      return itunesId;
+    })().finally(() => appleInFlight.delete(key)));
+  }
+  return appleInFlight.get(key);
+}
+
+/**
+ * Episodes + show metadata from Apple lookup. Throws when the show cannot
+ * be resolved to an Apple id or Apple returns no episodes.
+ */
+async function appleEpisodes(showHint, { force = false } = {}) {
+  const itunesId = await resolveItunesId(showHint);
+  if (!itunesId) {
+    throw new Error('Show not matched in the Apple Podcasts directory (no result with this exact feed URL).');
+  }
+  const cached = appleLookupCache[itunesId];
+  // A manual refresh may bypass a stale-ish cache, but not hammer Apple
+  // more than once per 5 minutes per show.
+  const ttl = force ? 5 * 60 * 1000 : APPLE_LOOKUP_TTL;
+  if (isCacheFresh(cached, Date.now(), ttl) && cached.episodes?.length) {
+    return {
+      track: cached.track,
+      episodes: cached.episodes.map((ep) => ({ ...ep, feedUrl: showHint.feedUrl })),
+      itunesId,
+    };
+  }
+  const key = `lookup:${itunesId}`;
+  if (!appleInFlight.has(key)) {
+    appleInFlight.set(key, (async () => {
+      const url = `https://itunes.apple.com/lookup?id=${itunesId}&entity=podcastEpisode&limit=100`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Apple Podcasts lookup returned HTTP ${res.status}.`);
+      const data = await res.json();
+      const { track, episodes } = mapAppleLookup(data.results, showHint);
+      if (!episodes.length) throw new Error('Apple Podcasts returned no episodes for this show.');
+      const entry = { at: Date.now(), track, episodes };
+      appleLookupCache[itunesId] = entry;
+      pruneAppleCache();
+      return { track, episodes, itunesId };
+    })().finally(() => appleInFlight.delete(key)));
+  }
+  return appleInFlight.get(key);
+}
+
+/** Search shows. Returns { shows, source, note }. */
+async function searchShows(query, limit = 25) {
+  try {
+    const data = await robotCall('search_podcasts', { query, mode: 'term', max_results: limit, prefs: prefs() });
+    return { shows: (data.feeds || []).map(normalizeShow).filter((s) => s.feedUrl), source: 'Podcast Robot', note: '' };
+  } catch (robotErr) {
+    const shows = await itunesSearch(query, limit);
+    return {
+      shows,
+      source: 'Apple Podcasts',
+      note: robotErr.kind === 'origin'
+        ? 'Podcast Robot does not accept direct browser calls yet, so search is using the Apple Podcasts directory. '
+        : `Podcast Robot search failed (${robotErr.message}); using Apple Podcasts instead.`,
+    };
+  }
+}
+
+async function trendingShows(limit = 20) {
+  const data = await robotCall('trending', { language: 'en', since: '3d', max_results: limit, prefs: prefs() });
+  return (data.feeds || []).map(normalizeShow).filter((s) => s.feedUrl);
+}
+
+// ------------------------------------------------------------------- RSS
+function stripHtml(html) {
+  if (!html) return '';
+  const doc = new DOMParser().parseFromString(String(html), 'text/html');
+  return (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+function childText(el, names) {
+  for (const name of names) {
+    const nodes = el.getElementsByTagName(name);
+    // Only direct-ish matches matter here; feeds are flat enough in practice,
+    // but prefer a direct child when one exists.
+    for (const node of nodes) {
+      if (node.parentNode === el) return (node.textContent || '').trim();
+    }
+    if (nodes.length && name.includes(':')) return (nodes[0].textContent || '').trim();
+  }
+  return '';
+}
+
+function parseDuration(text) {
+  if (!text) return null;
+  const t = text.trim();
+  if (/^\d+$/.test(t)) return Number(t);
+  const parts = t.split(':').map(Number);
+  if (parts.some(Number.isNaN)) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+function parseRss(xmlText, feedUrl) {
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Feed is not valid XML.');
+  const channel = doc.querySelector('channel') || doc.documentElement;
+  const imageEl = channel.getElementsByTagName('itunes:image')[0];
+  const channelImage = imageEl?.getAttribute('href')
+    || channel.querySelector(':scope > image > url')?.textContent?.trim() || '';
+  let funding = null;
+  const fundingEl = channel.getElementsByTagName('podcast:funding')[0];
+  if (fundingEl?.getAttribute('url')) {
+    funding = { url: fundingEl.getAttribute('url'), message: (fundingEl.textContent || '').trim() };
+  }
+  const show = {
+    feedId: null,
+    podcastGuid: childText(channel, ['podcast:guid']),
+    title: childText(channel, ['title']) || feedUrl,
+    author: childText(channel, ['itunes:author', 'managingEditor', 'author']),
+    feedUrl,
+    link: childText(channel, ['link']),
+    description: stripHtml(childText(channel, ['description', 'itunes:summary'])),
+    image: channelImage,
+    language: childText(channel, ['language']),
+    categories: [...channel.getElementsByTagName('itunes:category')].map((c) => c.getAttribute('text')).filter(Boolean),
+    episodeCount: null,
+    newestEpisode: '',
+    itunesId: null,
+    explicit: /^(yes|true|explicit)$/i.test(childText(channel, ['itunes:explicit'])),
+    funding,
+  };
+  const episodes = [...channel.getElementsByTagName('item')].map((item) => {
+    const enclosure = item.getElementsByTagName('enclosure')[0];
+    const epImage = item.getElementsByTagName('itunes:image')[0]?.getAttribute('href') || channelImage;
+    const chaptersEl = item.getElementsByTagName('podcast:chapters')[0];
+    const transcripts = [...item.getElementsByTagName('podcast:transcript')]
+      .map((t) => ({ url: t.getAttribute('url'), type: t.getAttribute('type') || '', language: t.getAttribute('language') || '' }))
+      .filter((t) => t.url);
+    const soundbites = [...item.getElementsByTagName('podcast:soundbite')]
+      .map((s) => ({ start: Number(s.getAttribute('startTime')), duration: Number(s.getAttribute('duration')), title: (s.textContent || '').trim() }))
+      .filter((s) => Number.isFinite(s.start));
+    const persons = [...item.getElementsByTagName('podcast:person')]
+      .map((p) => ({ name: (p.textContent || '').trim(), role: p.getAttribute('role') || '', href: p.getAttribute('href') || '', img: p.getAttribute('img') || '' }))
+      .filter((p) => p.name);
+    const pub = childText(item, ['pubDate', 'dc:date']);
+    return {
+      episodeId: null,
+      guid: childText(item, ['guid']),
+      title: childText(item, ['title']) || 'Untitled episode',
+      feedUrl,
+      published: pub ? new Date(pub).toISOString() : '',
+      durationSec: parseDuration(childText(item, ['itunes:duration'])),
+      description: childText(item, ['description', 'itunes:summary']),
+      notesHtml: childText(item, ['content:encoded']) || childText(item, ['description']),
+      audioUrl: enclosure?.getAttribute('url') || '',
+      audioType: enclosure?.getAttribute('type') || '',
+      link: childText(item, ['link']),
+      image: epImage,
+      episodeNumber: Number(childText(item, ['itunes:episode'])) || null,
+      persons,
+      chaptersUrl: chaptersEl?.getAttribute('url') || '',
+      transcripts,
+      soundbites,
+    };
+  }).filter((ep) => ep.audioUrl || ep.title);
+  if (episodes.length) {
+    show.episodeCount = episodes.length;
+    show.newestEpisode = episodes[0].published;
+  }
+  return { show, episodes };
+}
+
+/** Fetch + parse a feed directly from the browser. */
+async function fetchRss(feedUrl) {
+  let res;
+  try {
+    res = await fetch(feedUrl, { headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' } });
+  } catch {
+    throw Object.assign(new Error('Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).'), { kind: 'cors' });
+  }
+  if (!res.ok) throw new Error(`Feed returned HTTP ${res.status}.`);
+  return parseRss(await res.text(), feedUrl);
+}
+
+const episodeCache = new Map(); // feedUrl -> {show, episodes, source, rssError}
+
+/**
+ * Episodes for a show, in fallback order:
+ *   1. Podcast Robot (skipped instantly once its Origin rejection is seen)
+ *   2. Direct RSS (richest: full notes, chapters, transcripts, persons)
+ *   3. Apple Podcasts lookup (CORS-enabled; no RSS-only extras)
+ * Returns { show, episodes, source, rssError }. rssError is set whenever
+ * the RSS feed itself could not be read, so the UI can explain why
+ * notes/chapters/transcripts are missing even when a fallback served
+ * the episode list. When a fallback serves the list, the episode page
+ * still tries RSS directly for notes/extras (see loadEpisodeNotes).
+ */
+async function loadShow(showHint, { force = false } = {}) {
+  const feedUrl = showHint.feedUrl;
+  if (!force && episodeCache.has(feedUrl)) return episodeCache.get(feedUrl);
+  const errors = [];
+
+  // 1. Podcast Robot, if it ever accepts browser origins.
+  if (!robotBlocked) {
+    try {
+      const feedRef = showHint.feedId || showHint.podcastGuid || feedUrl;
+      const data = await robotCall('get_episodes', { feed: feedRef, max_results: 100, prefs: prefs() });
+      const episodes = (data.episodes || []).map((ep) => normalizeEpisode(ep, showHint));
+      if (episodes.length) {
+        const result = { show: showHint, episodes, source: 'Podcast Robot', rssError: null };
+        episodeCache.set(feedUrl, result);
+        return result;
+      }
+      errors.push('Podcast Robot: no episodes returned');
+    } catch (e) {
+      errors.push(`Podcast Robot: ${e.message}`);
+    }
+  }
+
+  // 2. Direct RSS.
+  let rssError = null;
+  try {
+    const { show, episodes } = await fetchRss(feedUrl);
+    if (episodes.length) {
+      const merged = { ...showHint, ...Object.fromEntries(Object.entries(show).filter(([, v]) => v !== '' && v !== null && !(Array.isArray(v) && !v.length))) };
+      if (showHint.funding && !merged.funding) merged.funding = showHint.funding;
+      if (showHint.feedId) merged.feedId = showHint.feedId;
+      if (showHint.itunesId) merged.itunesId = showHint.itunesId;
+      const result = { show: merged, episodes, source: 'RSS feed', rssError: null };
+      episodeCache.set(feedUrl, result);
+      return result;
+    }
+    rssError = new Error('Feed contained no episodes.');
+    errors.push(`RSS: ${rssError.message}`);
+  } catch (e) {
+    rssError = e;
+    errors.push(`RSS: ${e.message}`);
+  }
+
+  // 3. Apple Podcasts lookup.
+  try {
+    const { track, episodes, itunesId } = await appleEpisodes(showHint, { force });
+    const appleShow = track ? normalizeShow(track) : null;
+    persistItunesId(feedUrl, itunesId, appleShow);
+    const merged = { ...showHint, itunesId };
+    if (appleShow) {
+      for (const field of ['author', 'image', 'description', 'link', 'categories']) {
+        if ((!merged[field] || (Array.isArray(merged[field]) && !merged[field].length)) && appleShow[field]) {
+          merged[field] = appleShow[field];
+        }
+      }
+      if (!merged.title || merged.title === feedUrl) merged.title = appleShow.title;
+    }
+    const result = { show: merged, episodes, source: 'Apple Podcasts', rssError };
+    episodeCache.set(feedUrl, result);
+    return result;
+  } catch (appleErr) {
+    errors.push(`Apple Podcasts: ${appleErr.message}`);
+    throw Object.assign(
+      new Error(`Episodes unavailable. ${errors.join(' ')}`),
+      { kind: 'unavailable', rssError },
+    );
+  }
+}
+
+// -------------------------------------------------------------- downloads
+const IDB_NAME = 'podcast-robot-player';
+function idb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('downloads')) db.createObjectStore('downloads', { keyPath: 'key' });
+      // 'kv' mirrors subscriptions/latest for the service worker, which
+      // cannot read localStorage. Used by Periodic Background Sync checks.
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbOp(mode, fn, store = 'downloads') {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => db.close();
+  });
+}
+const downloadsAll = () => idbOp('readonly', (s) => s.getAll()).catch(() => []);
+const downloadGet = (key) => idbOp('readonly', (s) => s.get(key)).catch(() => null);
+const downloadPut = (rec) => idbOp('readwrite', (s) => s.put(rec));
+const downloadDelete = (key) => idbOp('readwrite', (s) => s.delete(key));
+
+let downloadedKeys = new Map(); // episodeKey -> size
+async function refreshDownloadIndex() {
+  const all = await downloadsAll();
+  downloadedKeys = new Map(all.map((d) => [d.key, d.size]));
+  return all;
+}
+
+const downloading = new Set();
+async function downloadEpisode(ep, show) {
+  const key = episodeKey(ep);
+  if (downloading.has(key) || downloadedKeys.has(key)) return;
+  downloading.add(key);
+  render();
+  try {
+    let res;
+    try {
+      res = await fetch(ep.audioUrl);
+    } catch {
+      throw new Error('Download blocked: the audio host does not allow browser downloads (CORS). Streaming still works.');
+    }
+    if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}.`);
+    const blob = await res.blob();
+    await downloadPut({
+      key,
+      ep: snapshotEpisode(ep),
+      show: snapshotShow(show),
+      blob,
+      size: blob.size,
+      type: blob.type || ep.audioType || 'audio/mpeg',
+      downloadedAt: new Date().toISOString(),
+    });
+    downloadedKeys.set(key, blob.size);
+    toast(`Downloaded (${formatBytes(blob.size)}).`);
+  } catch (e) {
+    toast(e.message, 6000);
+  } finally {
+    downloading.delete(key);
+    render();
+  }
+}
+
+function snapshotShow(show) {
+  if (!show) return null;
+  const { feedId, podcastGuid, title, author, feedUrl, link, description, image, itunesId, funding } = show;
+  return { feedId, podcastGuid, title, author, feedUrl, link, description, image, itunesId, funding };
+}
+function snapshotEpisode(ep) {
+  const { notesHtml, ...rest } = ep;
+  return rest;
+}
+
+// ----------------------------------------------------------------- player
+let current = null; // {ep, show}
+let currentObjectUrl = null;
+let sleepTimerId = null;
+let sleepAtEpisodeEnd = false;
+let lastProgressSave = 0;
+
+function isSubscribed(feedUrl) {
+  const key = normalizeFeedUrl(feedUrl);
+  return subscriptions.some((s) => normalizeFeedUrl(s.feedUrl) === key);
+}
+
+async function playEpisode(ep, show, { startAt = null } = {}) {
+  if (!ep?.audioUrl && !downloadedKeys.has(episodeKey(ep))) {
+    toast('This episode has no audio URL.');
+    return;
+  }
+  const key = episodeKey(ep);
+  if (current && episodeKey(current.ep) === key) {
+    if (startAt !== null) { audio.currentTime = startAt; }
+    await audio.play().catch(() => {});
+    updatePlayerUi();
+    return;
+  }
+  saveCurrentProgress();
+  current = { ep: snapshotEpisode(ep), show: snapshotShow(show) };
+  if (currentObjectUrl) { URL.revokeObjectURL(currentObjectUrl); currentObjectUrl = null; }
+  const downloaded = await downloadGet(key);
+  if (downloaded?.blob) {
+    currentObjectUrl = URL.createObjectURL(downloaded.blob);
+    audio.src = currentObjectUrl;
+  } else {
+    audio.src = ep.audioUrl;
+  }
+  audio.playbackRate = settings.speed || 1;
+  const resumeAt = startAt ?? progress[key]?.pos ?? 0;
+  const onMeta = () => {
+    audio.removeEventListener('loadedmetadata', onMeta);
+    if (resumeAt > 5 && (!audio.duration || resumeAt < audio.duration - 10)) {
+      audio.currentTime = resumeAt;
+    }
+    updatePlayerUi();
+  };
+  audio.addEventListener('loadedmetadata', onMeta);
+  try {
+    await audio.play();
+  } catch (e) {
+    toast(`Playback failed: ${e.message || 'the audio host may be unreachable.'}`, 5000);
+  }
+  setMediaSession();
+  updatePlayerUi();
+  render();
+}
+
+function saveCurrentProgress() {
+  if (!current || !Number.isFinite(audio.currentTime)) return;
+  const key = episodeKey(current.ep);
+  if (audio.currentTime > 3) {
+    progress[key] = {
+      pos: audio.currentTime,
+      dur: Number.isFinite(audio.duration) ? audio.duration : (current.ep.durationSec || null),
+      updatedAt: new Date().toISOString(),
+      ep: current.ep,
+      show: current.show,
+    };
+    saveProgress();
+  }
+}
+
+function togglePlay() {
+  if (!current) return;
+  if (audio.paused) audio.play().catch(() => {});
+  else audio.pause();
+  updatePlayerUi();
+}
+
+function seekBy(delta) {
+  if (!current) return;
+  audio.currentTime = clamp(audio.currentTime + delta, 0, audio.duration || Infinity);
+  updatePlayerUi();
+}
+
+function markPlayed(key, value = true) {
+  if (value) {
+    played.add(key);
+    delete progress[key];
+  } else {
+    played.delete(key);
+  }
+  savePlayed();
+  saveProgress();
+}
+
+function setSleepTimer(value) {
+  clearTimeout(sleepTimerId);
+  sleepTimerId = null;
+  sleepAtEpisodeEnd = value === 'episode';
+  const status = $('#sleepStatus');
+  if (value === 'episode') {
+    status.textContent = 'Sleep timer: stops at the end of this episode.';
+  } else if (Number(value) > 0) {
+    const mins = Number(value);
+    const until = new Date(Date.now() + mins * 60000);
+    status.textContent = `Sleep timer: stops at ${until.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}.`;
+    sleepTimerId = setTimeout(() => {
+      audio.pause();
+      status.textContent = '';
+      $('#sleepSel').value = '0';
+      toast('Sleep timer stopped playback.');
+      updatePlayerUi();
+    }, mins * 60000);
+  } else {
+    status.textContent = '';
+  }
+}
+
+function setMediaSession() {
+  if (!('mediaSession' in navigator) || !current) return;
+  const art = current.ep.image || current.show?.image || '';
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: current.ep.title,
+    artist: current.show?.title || '',
+    album: current.show?.author || '',
+    artwork: art ? [{ src: art, sizes: '512x512' }] : [],
+  });
+  const handlers = {
+    play: () => audio.play().catch(() => {}),
+    pause: () => audio.pause(),
+    seekbackward: (d) => seekBy(-(d.seekOffset || settings.skipBack)),
+    seekforward: (d) => seekBy(d.seekOffset || settings.skipForward),
+    seekto: (d) => { if (Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; },
+    previoustrack: () => seekBy(-settings.skipBack),
+    nexttrack: () => playNextInQueue(),
+  };
+  for (const [action, handler] of Object.entries(handlers)) {
+    try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* unsupported action */ }
+  }
+}
+
+async function playNextInQueue() {
+  const next = queue.shift();
+  saveQueue();
+  if (next) {
+    await playEpisode(next.ep, next.show);
+  } else {
+    updatePlayerUi();
+    renderQueue();
+  }
+}
+
+function addToQueue(ep, show) {
+  queue.push({ ep: snapshotEpisode(ep), show: snapshotShow(show) });
+  saveQueue();
+  toast(`Queued. ${queue.length} up next.`);
+  renderQueue();
+}
+
+audio.addEventListener('timeupdate', () => {
+  updatePlayerUi();
+  if (Date.now() - lastProgressSave > 5000) {
+    lastProgressSave = Date.now();
+    saveCurrentProgress();
+  }
+  if ('mediaSession' in navigator && Number.isFinite(audio.duration) && audio.duration > 0) {
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: audio.duration,
+        playbackRate: audio.playbackRate,
+        position: clamp(audio.currentTime, 0, audio.duration),
+      });
+    } catch { /* not supported everywhere */ }
+  }
+});
+audio.addEventListener('play', updatePlayerUi);
+audio.addEventListener('pause', () => { saveCurrentProgress(); updatePlayerUi(); });
+audio.addEventListener('loadedmetadata', updatePlayerUi);
+audio.addEventListener('progress', updatePlayerUi);
+audio.addEventListener('ended', async () => {
+  if (current) markPlayed(episodeKey(current.ep), true);
+  if (sleepAtEpisodeEnd) {
+    sleepAtEpisodeEnd = false;
+    $('#sleepSel').value = '0';
+    $('#sleepStatus').textContent = '';
+    toast('Sleep timer stopped playback.');
+    updatePlayerUi();
+    render();
+    return;
+  }
+  await playNextInQueue();
+  render();
+});
+window.addEventListener('beforeunload', saveCurrentProgress);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveCurrentProgress(); });
+
+function skipLabels() {
+  $('#miniBack').textContent = `↺${settings.skipBack}`;
+  $('#miniFwd').textContent = `${settings.skipForward}↻`;
+  $('#backBtn2').textContent = `↺ ${settings.skipBack}s`;
+  $('#fwdBtn2').textContent = `${settings.skipForward}s ↻`;
+  $('#miniBack').setAttribute('aria-label', `Skip back ${settings.skipBack} seconds`);
+  $('#miniFwd').setAttribute('aria-label', `Skip forward ${settings.skipForward} seconds`);
+}
+
+let seekScrubbing = false;
+function updatePlayerUi() {
+  const mini = $('#miniPlayer');
+  if (!current) {
+    mini.classList.add('hidden');
+    document.body.classList.remove('has-mini');
+    return;
+  }
+  mini.classList.remove('hidden');
+  document.body.classList.add('has-mini');
+  const art = current.ep.image || current.show?.image || 'icon.svg';
+  $('#miniArt').src = art;
+  $('#miniTitle').textContent = current.ep.title;
+  $('#miniShow').textContent = current.show?.title || '';
+  const playing = !audio.paused && !audio.ended;
+  $('#miniPlay').textContent = playing ? '❚❚' : '▶';
+  $('#playBtn').textContent = playing ? '❚❚' : '▶';
+  const dur = Number.isFinite(audio.duration) ? audio.duration : (current.ep.durationSec || 0);
+  const pos = audio.currentTime || 0;
+  $('#miniProgressBar').style.width = dur ? `${(pos / dur) * 100}%` : '0%';
+  $('#sheetArt').src = art;
+  $('#sheetTitle').textContent = current.ep.title;
+  $('#sheetShow').textContent = current.show?.title || '';
+  $('#sheetMeta').textContent = [formatDate(current.ep.published), dur ? formatDuration(dur) : '']
+    .filter(Boolean).join(' · ');
+  if (!seekScrubbing) {
+    const seek = $('#seek');
+    seek.value = dur ? String(Math.round((pos / dur) * 1000)) : '0';
+    // Buffered indicator as a background gradient on the range track.
+    let bufferedEnd = 0;
+    try {
+      if (audio.buffered.length) bufferedEnd = audio.buffered.end(audio.buffered.length - 1);
+    } catch { /* ignore */ }
+    const playedPct = dur ? (pos / dur) * 100 : 0;
+    const bufferedPct = dur ? Math.min(100, (bufferedEnd / dur) * 100) : 0;
+    seek.style.background = `linear-gradient(to right, var(--accent) 0 ${playedPct}%, #c9ced8 ${playedPct}% ${bufferedPct}%, var(--surface-2) ${bufferedPct}% 100%)`;
+    seek.style.borderRadius = '999px';
+  }
+  $('#timeNow').textContent = formatTime(pos);
+  $('#timeLeft').textContent = dur ? `-${formatTime(Math.max(0, dur - pos))}` : '';
+  const key = episodeKey(current.ep);
+  $('#sheetDownloadBtn').textContent = downloadedKeys.has(key)
+    ? `Downloaded (${formatBytes(downloadedKeys.get(key))})`
+    : (downloading.has(key) ? 'Downloading…' : 'Download');
+  $('#sheetPlayedBtn').textContent = played.has(key) ? 'Mark unplayed' : 'Mark played';
+  skipLabels();
+}
+
+function renderQueue() {
+  const box = $('#queueBox');
+  const list = $('#queueList');
+  if (!queue.length) {
+    list.innerHTML = '<p class="muted">Queue is empty. Use “+ Queue” on any episode.</p>';
+    return;
+  }
+  list.innerHTML = queue.map((item, i) => `
+    <div class="row" style="cursor:default">
+      <img src="${esc(item.ep.image || item.show?.image || 'icon.svg')}" alt="" loading="lazy">
+      <span class="grow">
+        <span class="title">${esc(item.ep.title)}</span>
+        <span class="sub">${esc(item.show?.title || '')}</span>
+      </span>
+      <button class="ep-icon" data-action="queue-play" data-index="${i}" aria-label="Play now">▶</button>
+      <button class="ep-icon" data-action="queue-remove" data-index="${i}" aria-label="Remove from queue">✕</button>
+    </div>`).join('');
+  box.classList.remove('hidden');
+}
+
+// ------------------------------------------------------------------ views
+let route = { name: 'library' };
+const routeStack = [];
+let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '' };
+let showState = { show: null, data: null, error: '', loading: false };
+let episodeState = { ep: null, show: null, notes: null, notesError: '', chapters: null, transcript: null, loadingNotes: false };
+
+function navigate(next, { replace = false } = {}) {
+  if (!replace && route.name !== next.name) routeStack.push(route);
+  route = next;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function goBack() {
+  route = routeStack.pop() || { name: 'library' };
+  render();
+}
+
+function isNewEpisode(feedUrl) {
+  const latest = latestByFeed[feedUrl];
+  return Boolean(latest && ackedLatest[feedUrl] !== episodeKey(latest));
+}
+
+function showCard(show) {
+  return `
+  <button class="showcard" data-action="open-show" data-feed="${esc(show.feedUrl)}">
+    <img src="${esc(show.image || 'icon.svg')}" alt="" loading="lazy">
+    <span class="title">${esc(show.title)}${isNewEpisode(show.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
+    <span class="sub">${esc(show.author || '')}</span>
+  </button>`;
+}
+
+function episodeRow(ep, show, { showName = false } = {}) {
+  const key = episodeKey(ep);
+  const prog = progress[key];
+  const pct = prog?.dur ? Math.min(100, (prog.pos / prog.dur) * 100) : 0;
+  const isCurrent = current && episodeKey(current.ep) === key;
+  const isPlaying = isCurrent && !audio.paused;
+  const meta = [
+    showName ? show?.title : '',
+    formatDate(ep.published),
+    ep.durationSec ? formatDuration(ep.durationSec) : '',
+    prog && !played.has(key) ? `${formatTime(prog.pos)} in` : '',
+    downloadedKeys.has(key) ? `⬇ ${formatBytes(downloadedKeys.get(key))}` : '',
+  ].filter(Boolean).join(' · ');
+  return `
+  <div class="row ${played.has(key) ? 'played' : ''}" data-ep-row="${esc(key)}">
+    <button class="ep-play ${isPlaying ? 'playing' : ''}" data-action="play-episode"
+      data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
+      aria-label="${isPlaying ? 'Pause' : 'Play'} ${esc(ep.title)}">${isPlaying ? '❚❚' : '▶'}</button>
+    <button class="grow" style="border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;padding:0"
+      data-action="open-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">
+      <span class="title">${esc(ep.title)}${played.has(key) ? ' <span class="badge soft">played</span>' : ''}</span>
+      <span class="sub">${esc(meta)}</span>
+      ${pct ? `<span class="progressline"><span style="width:${pct}%"></span></span>` : ''}
+    </button>
+    <span class="ep-actions">
+      <button class="ep-icon" data-action="queue-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}" aria-label="Add to queue" title="Add to queue">＋</button>
+      <button class="ep-icon ${downloadedKeys.has(key) ? 'on' : ''}" data-action="download-episode"
+        data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
+        aria-label="${downloadedKeys.has(key) ? 'Downloaded' : 'Download for offline'}" title="Download for offline">${downloading.has(key) ? '…' : '⬇'}</button>
+    </span>
+  </div>`;
+}
+
+// Registry so row buttons can find full episode/show objects by key.
+const episodeRegistry = new Map(); // key -> {ep, show}
+function registerEpisodes(episodes, show) {
+  for (const ep of episodes) episodeRegistry.set(episodeKey(ep), { ep, show });
+}
+const showRegistry = new Map(); // feedUrl -> show
+function registerShows(shows) {
+  for (const s of shows) if (s?.feedUrl) showRegistry.set(s.feedUrl, s);
+}
+
+function libraryView() {
+  registerShows(subscriptions);
+  const continueList = Object.values(progress)
+    .filter((p) => p.ep && p.pos > 10 && !played.has(episodeKey(p.ep)))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .slice(0, 10);
+  for (const p of continueList) episodeRegistry.set(episodeKey(p.ep), { ep: p.ep, show: p.show });
+
+  const latestList = subscriptions
+    .map((sub) => ({ sub, ep: latestByFeed[sub.feedUrl] }))
+    .filter((x) => x.ep)
+    .sort((a, b) => String(b.ep.published).localeCompare(String(a.ep.published)))
+    .slice(0, 30);
+  for (const { sub, ep } of latestList) episodeRegistry.set(episodeKey(ep), { ep, show: sub });
+
+  if (!subscriptions.length) {
+    return `
+    <div class="empty">
+      <h3>No subscriptions yet</h3>
+      <p>Import an OPML file from another podcast app, search in Discover, or add a show by its RSS feed URL. Everything is stored only on this device.</p>
+      <div class="actions">
+        <button class="btn primary" data-action="import-opml">Import OPML</button>
+        <button class="btn" data-action="goto" data-tab="discover">Discover shows</button>
+        <button class="btn" data-action="goto" data-tab="settings">Add by RSS URL</button>
+      </div>
+      <p class="muted small">Tip: you can also drag and drop an .opml file anywhere on this page.</p>
+    </div>`;
+  }
+
+  const newCount = subscriptions.filter((s) => isNewEpisode(s.feedUrl)).length;
+  return `
+    ${continueList.length ? `<h2>Continue listening</h2>${continueList.map((p) => episodeRow(p.ep, p.show, { showName: true })).join('')}` : ''}
+    <h2>Latest episodes ${newCount ? `<span class="badge">${newCount} new</span>` : ''}
+      <button class="btn small" data-action="refresh-latest" style="float:right">Check now</button></h2>
+    ${lastCheckAt ? `<p class="muted small">Last checked ${esc(new Date(lastCheckAt).toLocaleString())}. A static web app can only check while it is open.</p>` : ''}
+    ${latestList.length
+      ? latestList.map(({ sub, ep }) => episodeRow(ep, sub, { showName: true })).join('')
+      : '<p class="muted">No episode data yet. Tap “Check now” to fetch the latest episode from each subscribed feed.</p>'}
+    <h2>Subscriptions (${subscriptions.length})</h2>
+    <div class="hscroll">${[...subscriptions]
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .map(showCard).join('')}</div>
+    ${subscriptions.map((sub) => `
+      <button class="row" data-action="open-show" data-feed="${esc(sub.feedUrl)}">
+        <img src="${esc(sub.image || 'icon.svg')}" alt="" loading="lazy">
+        <span class="grow">
+          <span class="title">${esc(sub.title)}${isNewEpisode(sub.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
+          <span class="sub">${esc(sub.author || sub.feedUrl)}</span>
+        </span>
+        <span aria-hidden="true">›</span>
+      </button>`).join('')}`;
+}
+
+function discoverView() {
+  const { query, results, note, topics, trending, trendingError } = discoverState;
+  let html = `
+    <form id="searchForm" class="searchbar">
+      <input type="search" id="searchInput" placeholder="Search podcasts…" value="${esc(query)}" autocomplete="off" enterkeyhint="search">
+      <button class="btn primary" type="submit">Search</button>
+    </form>`;
+  if (results !== null) {
+    if (note) html += `<div class="notice"><p style="margin:0">${esc(note)}</p></div>`;
+    html += results.length
+      ? results.map((show) => `
+        <div class="row" style="cursor:default">
+          <img src="${esc(show.image || 'icon.svg')}" alt="" loading="lazy">
+          <button class="grow" style="border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;padding:0"
+            data-action="open-show" data-feed="${esc(show.feedUrl)}">
+            <span class="title">${esc(show.title)}</span>
+            <span class="sub">${esc(show.author || '')}${show.episodeCount ? ` · ${show.episodeCount} episodes` : ''}</span>
+            ${show.description ? `<span class="desc">${esc(show.description)}</span>` : ''}
+          </button>
+          <button class="btn small ${isSubscribed(show.feedUrl) ? '' : 'primary'}" data-action="toggle-subscribe" data-feed="${esc(show.feedUrl)}">
+            ${isSubscribed(show.feedUrl) ? 'Subscribed' : 'Subscribe'}</button>
+        </div>`).join('')
+      : '<p class="muted">No shows found for that search.</p>';
+    return html;
+  }
+  html += '<h2>Trending</h2>';
+  if (trending?.length) {
+    html += `<div class="hscroll">${trending.map(showCard).join('')}</div>`;
+  } else if (trendingError) {
+    html += `<p class="muted">${esc(trendingError)}</p>`;
+  } else {
+    html += '<p class="spinner">Loading trending…</p>';
+  }
+  for (const topic of settings.topics) {
+    const shows = topics.get(topic);
+    html += `<h2>${esc(topic)}</h2>`;
+    if (shows?.length) html += `<div class="hscroll">${shows.map(showCard).join('')}</div>`;
+    else if (shows) html += '<p class="muted">Nothing found.</p>';
+    else html += '<p class="spinner">Loading…</p>';
+  }
+  html += '<p class="muted small">Topics are editable in Settings.</p>';
+  return html;
+}
+
+async function loadDiscover() {
+  if (discoverState.results !== null) return;
+  if (!discoverState.trending && !discoverState.trendingError) {
+    trendingShows(20)
+      .then((shows) => { discoverState.trending = shows; registerShows(shows); if (route.name === 'discover') render(); })
+      .catch((e) => {
+        discoverState.trendingError = e.kind === 'origin'
+          ? 'Trending needs Podcast Robot, which does not accept direct browser calls yet. Topic rows below use the Apple Podcasts directory. '
+          : `Trending unavailable: ${e.message}`;
+        if (route.name === 'discover') render();
+      });
+  }
+  for (const topic of settings.topics) {
+    if (discoverState.topics.has(topic)) continue;
+    try {
+      const { shows } = await searchShows(topic, 12);
+      discoverState.topics.set(topic, shows);
+      registerShows(shows);
+    } catch {
+      discoverState.topics.set(topic, []);
+    }
+    if (route.name === 'discover') render();
+  }
+}
+
+function showView() {
+  const { show, data, error, loading } = showState;
+  if (!show) return '<p class="spinner">Loading show…</p>';
+  const subscribed = isSubscribed(show.feedUrl);
+  const episodes = data?.episodes || [];
+  if (episodes.length) registerEpisodes(episodes, data.show);
+  return `
+    <div class="showhead">
+      <div class="artwrap">
+        <img src="${esc(show.image || 'icon.svg')}" alt="Artwork for ${esc(show.title)}">
+        ${show.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥ ${esc(show.funding.message || 'Donate')}</a>` : ''}
+      </div>
+      <div class="meta">
+        <h2>${esc(show.title)}</h2>
+        <p class="muted" style="margin:0">${esc(show.author || '')}</p>
+        ${show.categories?.length ? `<p class="muted small">${esc(show.categories.join(' · '))}</p>` : ''}
+        <div class="actions">
+          <button class="btn ${subscribed ? '' : 'primary'}" data-action="toggle-subscribe" data-feed="${esc(show.feedUrl)}">
+            ${subscribed ? 'Unsubscribe' : 'Subscribe'}</button>
+          ${episodes.length ? `<button class="btn" data-action="play-latest" data-feed="${esc(show.feedUrl)}">▶ Latest episode</button>` : ''}
+          ${show.link ? `<a class="btn" style="text-decoration:none" href="${esc(show.link)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
+        </div>
+      </div>
+    </div>
+    ${show.description ? `<p>${esc(show.description)}</p>` : ''}
+    <h2>Episodes${data ? ` <span class="muted small">via ${esc(data.source)}</span>` : ''}</h2>
+    ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
+    ${error ? `<div class="notice warn"><h3>Episodes unavailable</h3><p style="margin:0">${esc(error)}</p>
+      <p class="small" style="margin-bottom:0">Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.</p></div>` : ''}
+    ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser (CORS), so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
+    ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}`;
+}
+
+async function openShow(feedUrl) {
+  const hint = showRegistry.get(feedUrl)
+    || subscriptions.find((s) => s.feedUrl === feedUrl)
+    || { feedUrl, title: feedUrl };
+  showState = { show: hint, data: episodeCache.get(feedUrl) || null, error: '', loading: !episodeCache.has(feedUrl) };
+  navigate({ name: 'show', feedUrl });
+  try {
+    const data = await loadShow(hint);
+    showState = { show: data.show, data, error: '', loading: false };
+    registerShows([data.show]);
+    // Keep the stored subscription metadata fresh.
+    const idx = subscriptions.findIndex((s) => normalizeFeedUrl(s.feedUrl) === normalizeFeedUrl(feedUrl));
+    if (idx >= 0) {
+      subscriptions[idx] = { ...subscriptions[idx], ...snapshotShow(data.show), category: subscriptions[idx].category || '' };
+      saveSubs();
+    }
+    if (data.episodes.length) {
+      latestByFeed[feedUrl] = snapshotEpisode(data.episodes[0]);
+      saveLatest();
+    }
+  } catch (e) {
+    showState = { show: hint, data: null, error: e.message, loading: false };
+  }
+  if (route.name === 'show' && route.feedUrl === feedUrl) render();
+}
+
+// --------------------------------------------------------- episode / notes
+const ALLOWED_TAGS = new Set(['P', 'BR', 'A', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U',
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'IMG', 'FIGURE', 'FIGCAPTION', 'HR', 'CODE', 'PRE', 'SPAN', 'DIV']);
+
+/** Sanitize feed HTML, then turn timestamps into tappable seek buttons. */
+function renderNotesHtml(html) {
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const walk = (node) => {
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        if (!ALLOWED_TAGS.has(child.tagName)) {
+          child.replaceWith(...child.childNodes);
+          continue;
+        }
+        for (const attr of [...child.attributes]) {
+          const keep = (child.tagName === 'A' && attr.name === 'href' && /^https?:/i.test(attr.value))
+            || (child.tagName === 'IMG' && (attr.name === 'src' || attr.name === 'alt') && (attr.name !== 'src' || /^https?:/i.test(attr.value)));
+          if (!keep) child.removeAttribute(attr.name);
+        }
+        if (child.tagName === 'A') { child.target = '_blank'; child.rel = 'noopener noreferrer'; }
+        if (child.tagName === 'IMG') child.loading = 'lazy';
+        walk(child);
+      }
+    }
+  };
+  walk(doc.body);
+  // Linkify timestamps in text nodes (not inside links).
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  while (walker.nextNode()) {
+    if (!walker.currentNode.parentElement?.closest('a')) textNodes.push(walker.currentNode);
+  }
+  for (const node of textNodes) {
+    const segments = splitTimecodes(node.textContent);
+    if (!segments.some((s) => s.seconds !== undefined)) continue;
+    const frag = doc.createDocumentFragment();
+    for (const seg of segments) {
+      if (seg.seconds === undefined) {
+        frag.appendChild(doc.createTextNode(seg.text));
+      } else {
+        const btn = doc.createElement('button');
+        btn.className = 'seeklink';
+        btn.dataset.action = 'seek-to';
+        btn.dataset.seconds = String(seg.seconds);
+        btn.textContent = seg.text;
+        frag.appendChild(btn);
+      }
+    }
+    node.replaceWith(frag);
+  }
+  return doc.body.innerHTML;
+}
+
+async function loadEpisodeNotes(ep, show) {
+  episodeState.loadingNotes = true;
+  episodeState.notesError = '';
+  try {
+    const data = await loadShow(show);
+    const key = episodeKey(ep);
+    const findEp = (episodes) => episodes.find((e) => episodeKey(e) === key)
+      || episodes.find((e) => e.audioUrl && e.audioUrl === ep.audioUrl)
+      || episodes.find((e) => e.title && ep.title && e.title.trim() === ep.title.trim());
+    let fromFeed = findEp(data.episodes);
+    let rssError = data.rssError;
+    // Lists from Podcast Robot / Apple lack RSS-only extras. Try the feed
+    // directly for notes/chapters/transcript/persons before settling.
+    if (data.source !== 'RSS feed' && show?.feedUrl) {
+      try {
+        const rss = await fetchRss(show.feedUrl);
+        const rssEp = findEp(rss.episodes);
+        if (rssEp) { fromFeed = rssEp; rssError = null; }
+      } catch (e) {
+        rssError = rssError || e;
+      }
+    }
+    if (fromFeed) {
+      episodeState.ep = { ...ep, ...fromFeed, audioUrl: ep.audioUrl || fromFeed.audioUrl };
+      episodeState.notes = fromFeed.notesHtml || fromFeed.description || '';
+      if (rssError) {
+        episodeState.notesError = `Full show notes, chapters, transcript and people come from the RSS feed, which this browser could not read directly (CORS). This episode list came from ${data.source}, so showing its description instead.`;
+      }
+    } else {
+      episodeState.notes = ep.description || '';
+      episodeState.notesError = rssError
+        ? 'The RSS feed could not be read directly from this browser (CORS), so full show notes, chapters and transcript are unavailable here. Showing the description from the directory instead.'
+        : 'This episode was not found in the current feed listing. Showing the stored description.';
+    }
+  } catch (e) {
+    episodeState.notes = ep.description || '';
+    episodeState.notesError = `Show notes could not be loaded (${e.message}). Showing the stored description.`;
+  }
+  episodeState.loadingNotes = false;
+  if (route.name === 'episode') render();
+  // Chapters + transcript, best effort, straight from the feed's links.
+  const full = episodeState.ep;
+  if (full?.chaptersUrl) {
+    fetch(full.chaptersUrl).then((r) => (r.ok ? r.json() : null)).then((json) => {
+      const chapters = json?.chapters;
+      if (Array.isArray(chapters) && chapters.length) {
+        episodeState.chapters = chapters
+          .filter((c) => Number.isFinite(c.startTime))
+          .map((c) => ({ start: c.startTime, title: c.title || formatTime(c.startTime), url: c.url || '', img: c.img || '' }));
+        if (route.name === 'episode') render();
+      }
+    }).catch(() => {});
+  }
+  if (full?.transcripts?.length) {
+    const pick = full.transcripts.find((t) => /plain/.test(t.type))
+      || full.transcripts.find((t) => /vtt|srt/.test(t.type))
+      || full.transcripts.find((t) => /json/.test(t.type))
+      || full.transcripts[0];
+    fetch(pick.url).then((r) => (r.ok ? r.text() : null)).then((text) => {
+      if (!text) return;
+      let cleaned = text;
+      if (/json/.test(pick.type)) {
+        try {
+          const parsed = JSON.parse(text);
+          const segments = parsed.segments || parsed.transcript || [];
+          cleaned = segments.map((s) => s.body || s.text || '').filter(Boolean).join('\n');
+        } catch { /* keep raw */ }
+      } else if (/vtt|srt/.test(pick.type)) {
+        cleaned = text.split('\n')
+          .filter((line) => line.trim() && !/^\d+$/.test(line.trim()) && !line.includes('-->') && !/^WEBVTT/.test(line))
+          .join('\n');
+      }
+      episodeState.transcript = cleaned.slice(0, 200000);
+      if (route.name === 'episode') render();
+    }).catch(() => {});
+  }
+}
+
+function openEpisode(ep, show) {
+  episodeState = { ep, show, notes: null, notesError: '', chapters: null, transcript: null, loadingNotes: false };
+  episodeRegistry.set(episodeKey(ep), { ep, show });
+  navigate({ name: 'episode', key: episodeKey(ep) });
+  loadEpisodeNotes(ep, show);
+}
+
+function episodeView() {
+  const { ep, show, notes, notesError, chapters, transcript, loadingNotes } = episodeState;
+  if (!ep) return '<p class="spinner">Loading episode…</p>';
+  const key = episodeKey(ep);
+  const prog = progress[key];
+  const persons = ep.persons || [];
+  return `
+    <div class="showhead">
+      <div class="artwrap">
+        <img src="${esc(ep.image || show?.image || 'icon.svg')}" alt="">
+        ${show?.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥ ${esc(show.funding.message || 'Donate')}</a>` : ''}
+      </div>
+      <div class="meta">
+        <h2>${esc(ep.title)}</h2>
+        <p class="muted" style="margin:0">
+          <button data-action="open-show" data-feed="${esc(show?.feedUrl || ep.feedUrl)}"
+            style="border:0;background:transparent;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;padding:0">${esc(show?.title || '')}</button>
+        </p>
+        <p class="muted small">${esc([formatDate(ep.published), ep.durationSec ? formatDuration(ep.durationSec) : '',
+          prog && !played.has(key) ? `${formatTime(prog.pos)} in` : ''].filter(Boolean).join(' · '))}</p>
+        <div class="actions">
+          <button class="btn primary" data-action="play-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">
+            ${current && episodeKey(current.ep) === key && !audio.paused ? '❚❚ Pause' : (prog && !played.has(key) ? '▶ Resume' : '▶ Play')}</button>
+          <button class="btn" data-action="queue-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">+ Queue</button>
+          <button class="btn" data-action="download-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">
+            ${downloadedKeys.has(key) ? `Downloaded (${formatBytes(downloadedKeys.get(key))})` : (downloading.has(key) ? 'Downloading…' : '⬇ Download')}</button>
+          <button class="btn" data-action="toggle-played" data-key="${esc(key)}">${played.has(key) ? 'Mark unplayed' : 'Mark played'}</button>
+          ${ep.link ? `<a class="btn" style="text-decoration:none" href="${esc(ep.link)}" target="_blank" rel="noopener noreferrer">Episode page</a>` : ''}
+        </div>
+      </div>
+    </div>
+    ${persons.length ? `<h2>People</h2><div class="persons">${persons.map((p) => `
+      <span class="person">${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : ''}
+      ${p.href ? `<a href="${esc(p.href)}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>` : esc(p.name)}
+      ${p.role ? `<span class="muted small">${esc(p.role)}</span>` : ''}</span>`).join('')}</div>` : ''}
+    ${ep.soundbites?.length ? `<h2>Soundbites</h2><div class="actions">${ep.soundbites.map((s) => `
+      <button class="btn small" data-action="seek-to" data-seconds="${s.start}">▶ ${esc(s.title || formatTime(s.start))} (${formatTime(s.start)})</button>`).join('')}</div>` : ''}
+    ${chapters?.length ? `<h2>Chapters</h2><ul class="chapters">${chapters.map((c) => `
+      <li><button data-action="seek-to" data-seconds="${c.start}">
+        <span class="tc">${formatTime(c.start)}</span><span>${esc(c.title)}</span></button></li>`).join('')}</ul>` : ''}
+    <h2>Show notes</h2>
+    ${loadingNotes ? '<p class="spinner">Loading notes from the feed…</p>' : ''}
+    ${notesError ? `<div class="notice"><p style="margin:0">${esc(notesError)}</p></div>` : ''}
+    ${notes ? `<div class="notes">${renderNotesHtml(notes)}</div>` : (loadingNotes ? '' : '<p class="muted">No show notes in the feed for this episode.</p>')}
+    ${transcript ? `<h2>Transcript</h2><div class="transcript">${esc(transcript)}</div>` : ''}`;
+}
+
+// --------------------------------------------------------------- downloads
+let downloadsList = [];
+function downloadsView() {
+  const total = downloadsList.reduce((sum, d) => sum + (d.size || 0), 0);
+  if (!downloadsList.length) {
+    return `<div class="empty"><h3>No downloads</h3>
+      <p>Download episodes for offline listening inside the app — on a plane, in the mountains, anywhere without signal. Use the ⬇ button on any episode.</p></div>`;
+  }
+  for (const d of downloadsList) episodeRegistry.set(d.key, { ep: d.ep, show: d.show });
+  return `
+    <p class="muted">${downloadsList.length} episode${downloadsList.length === 1 ? '' : 's'} · ${formatBytes(total)} stored on this device.</p>
+    ${downloadsList.map((d) => `
+      <div class="row" style="cursor:default">
+        <button class="ep-play" data-action="play-episode" data-feed="${esc(d.show?.feedUrl || d.ep.feedUrl)}" data-key="${esc(d.key)}" aria-label="Play ${esc(d.ep.title)}">▶</button>
+        <span class="grow">
+          <span class="title">${esc(d.ep.title)}</span>
+          <span class="sub">${esc(d.show?.title || '')} · ${formatBytes(d.size)} · ${formatDate(d.downloadedAt)}</span>
+        </span>
+        <button class="btn small danger" data-action="delete-download" data-key="${esc(d.key)}">Delete</button>
+      </div>`).join('')}`;
+}
+
+// ------------------------------------------- background checks / IDB mirror
+let mirrorTimer = null;
+function mirrorToIdb() {
+  // Service workers cannot read localStorage, so mirror what a background
+  // check needs into IndexedDB: subscriptions and latest-episode state.
+  clearTimeout(mirrorTimer);
+  mirrorTimer = setTimeout(() => {
+    const subs = subscriptions.map((s) => ({
+      feedUrl: s.feedUrl, title: s.title, image: s.image || '', itunesId: s.itunesId || null,
+    }));
+    idbOp('readwrite', (store) => store.put(subs, 'subscriptions'), 'kv').catch(() => {});
+    idbOp('readwrite', (store) => store.put(latestByFeed, 'latest'), 'kv').catch(() => {});
+  }, 250);
+}
+
+async function readSwInbox() {
+  try {
+    const inbox = await idbOp('readonly', (store) => store.get('inbox'), 'kv');
+    if (!inbox?.newEpisodes?.length) return;
+    let added = 0;
+    for (const { feedUrl, ep } of inbox.newEpisodes) {
+      if (ep && episodeKey(latestByFeed[feedUrl] || {}) !== episodeKey(ep)) {
+        latestByFeed[feedUrl] = ep;
+        added += 1;
+      }
+    }
+    await idbOp('readwrite', (store) => store.delete('inbox'), 'kv').catch(() => {});
+    if (added) {
+      saveLatest();
+      toast(`${added} new episode${added === 1 ? '' : 's'} found by a background check.`);
+      render();
+    }
+  } catch { /* no inbox */ }
+}
+
+let periodicSyncStatus = 'unknown';
+async function setupPeriodicSync() {
+  // Periodic Background Sync: Chromium installed PWAs only. Safari/iOS and
+  // Firefox do not implement it; there, checks run on open / foreground /
+  // reconnect instead. The browser decides actual timing (12h minimum).
+  try {
+    if (!('serviceWorker' in navigator)) { periodicSyncStatus = 'unsupported'; return; }
+    const registration = await navigator.serviceWorker.ready;
+    if (!('periodicSync' in registration)) { periodicSyncStatus = 'unsupported'; return; }
+    if (!settings.backgroundCheck) {
+      await registration.periodicSync.unregister('check-new-episodes').catch(() => {});
+      periodicSyncStatus = 'off';
+      return;
+    }
+    const permission = await navigator.permissions.query({ name: 'periodic-background-sync' }).catch(() => null);
+    if (permission && permission.state !== 'granted') {
+      periodicSyncStatus = `permission ${permission.state} (install the app and use it regularly; Chromium grants this based on engagement)`;
+      return;
+    }
+    await registration.periodicSync.register('check-new-episodes', { minInterval: 12 * 60 * 60 * 1000 });
+    periodicSyncStatus = 'registered (browser runs it roughly every 12 hours or less often)';
+  } catch (e) {
+    periodicSyncStatus = `unavailable (${e.message})`;
+  }
+  if (route.name === 'settings') render();
+}
+
+// ------------------------------------------------------------ subscriptions
+function subscribe(show) {
+  if (isSubscribed(show.feedUrl)) return;
+  subscriptions.push({ ...snapshotShow(show), category: show.category || '', addedAt: new Date().toISOString() });
+  saveSubs();
+  toast(`Subscribed to ${show.title}.`);
+  refreshLatest({ onlyFeed: show.feedUrl }).catch(() => {});
+}
+
+function unsubscribe(feedUrl) {
+  const sub = subscriptions.find((s) => normalizeFeedUrl(s.feedUrl) === normalizeFeedUrl(feedUrl));
+  subscriptions = subscriptions.filter((s) => normalizeFeedUrl(s.feedUrl) !== normalizeFeedUrl(feedUrl));
+  saveSubs();
+  toast(`Unsubscribed from ${sub?.title || 'show'}. Downloads and progress are kept.`);
+}
+
+let enrichQueue = [];
+let enrichRunning = false;
+function queueEnrichment(subs) {
+  enrichQueue.push(...subs.map((s) => s.feedUrl));
+  if (!enrichRunning) runEnrichment();
+}
+async function runEnrichment() {
+  enrichRunning = true;
+  while (enrichQueue.length) {
+    const feedUrl = enrichQueue.shift();
+    const idx = subscriptions.findIndex((s) => s.feedUrl === feedUrl);
+    if (idx < 0) continue;
+    const sub = subscriptions[idx];
+    // Complete metadata is not enough: an Apple collectionId is what lets
+    // the episode fallback work when RSS is CORS-blocked, so resolve and
+    // persist it for OPML-imported / add-by-URL shows too.
+    if (sub.image && sub.author && sub.description && sub.itunesId) continue;
+    try {
+      let enriched = null;
+      if (!(sub.image && sub.author && sub.description)) {
+        try {
+          const data = await robotCall('get_podcast', { feed: feedUrl, prefs: prefs() });
+          enriched = normalizeShow(data.feed || data);
+        } catch { /* fall through to RSS / Apple */ }
+        if (!enriched?.image) {
+          try {
+            const { show } = await fetchRss(feedUrl);
+            enriched = { ...(enriched || {}), ...show, itunesId: enriched?.itunesId || null };
+          } catch { /* RSS blocked */ }
+        }
+      }
+      if (!sub.itunesId && !enriched?.itunesId) {
+        // Exact feedUrl match only (see resolveItunesId); also fills
+        // author/image/description/link gaps from the Apple record.
+        const itunesId = await resolveItunesId({
+          feedUrl,
+          title: enriched?.title && enriched.title !== feedUrl ? enriched.title : sub.title,
+        }).catch(() => null);
+        if (itunesId) enriched = { ...(enriched || {}), itunesId };
+      }
+      if (enriched) {
+        const currentIdx = subscriptions.findIndex((s) => s.feedUrl === feedUrl);
+        if (currentIdx >= 0) {
+          const patch = Object.fromEntries(Object.entries(snapshotShow(enriched)).filter(([, v]) => v));
+          if (patch.title === feedUrl && subscriptions[currentIdx].title !== feedUrl) delete patch.title;
+          subscriptions[currentIdx] = {
+            ...subscriptions[currentIdx],
+            ...patch,
+            feedUrl, // keep the URL the user imported
+            category: subscriptions[currentIdx].category || '',
+          };
+          saveSubs();
+          if (route.name === 'library') render();
+        }
+      }
+    } catch { /* enrichment is best-effort */ }
+    await new Promise((r) => setTimeout(r, 400)); // stay well under rate limits
+  }
+  enrichRunning = false;
+}
+
+let refreshing = false;
+async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
+  if (refreshing || !subscriptions.length) return;
+  refreshing = true;
+  const targets = onlyFeed
+    ? subscriptions.filter((s) => s.feedUrl === onlyFeed)
+    : [...subscriptions];
+  let newCount = 0;
+  let failures = 0;
+  // Small concurrency pool for RSS; Podcast Robot calls are throttled inside.
+  const pool = [...targets];
+  const worker = async () => {
+    while (pool.length) {
+      const sub = pool.shift();
+      try {
+        const data = await loadShow(sub, { force: true });
+        const latest = data.episodes[0];
+        if (latest) {
+          const previous = latestByFeed[sub.feedUrl];
+          if (!previous || episodeKey(previous) !== episodeKey(latest)) {
+            if (previous) newCount += 1;
+            latestByFeed[sub.feedUrl] = snapshotEpisode(latest);
+          }
+        }
+      } catch {
+        failures += 1;
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  lastCheckAt = new Date().toISOString();
+  LS.set('lastCheckAt', lastCheckAt);
+  saveLatest();
+  refreshing = false;
+  if (manual) {
+    toast(failures
+      ? `Checked ${targets.length} shows. ${newCount} new episode${newCount === 1 ? '' : 's'}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.`
+      : `Checked ${targets.length} shows. ${newCount} new episode${newCount === 1 ? '' : 's'}.`, 5000);
+  } else if (newCount) {
+    toast(`${newCount} new episode${newCount === 1 ? '' : 's'} since last check.`);
+  }
+  render();
+}
+
+// -------------------------------------------------------------- OPML / data
+async function importOpmlText(text, sourceName = 'OPML file') {
+  let entries;
+  try {
+    entries = parseOPML(text);
+  } catch (e) {
+    toast(`Import failed: ${e.message}`, 6000);
+    return;
+  }
+  if (!entries.length) {
+    toast(`No feeds found in ${sourceName}.`, 5000);
+    return;
+  }
+  const { merged, added, skipped, addedEntries } = mergeSubscriptions(subscriptions, entries);
+  subscriptions = merged;
+  saveSubs();
+  toast(`Imported ${added} subscription${added === 1 ? '' : 's'} (${skipped} skipped as duplicates). Fetching show details in the background…`, 6000);
+  queueEnrichment(addedEntries);
+  refreshLatest().catch(() => {});
+  navigate({ name: 'library' }, { replace: true });
+  routeStack.length = 0;
+  render();
+}
+
+function downloadTextFile(filename, text, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function exportOpml() {
+  if (!subscriptions.length) { toast('No subscriptions to export yet.'); return; }
+  downloadTextFile('subscriptions.opml', generateOPML(subscriptions), 'text/x-opml');
+  toast(`Exported ${subscriptions.length} subscriptions to subscriptions.opml.`);
+}
+
+function exportBackup() {
+  const backup = {
+    app: 'podcast-player-by-Muse',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    subscriptions,
+    settings,
+    progress,
+    played: [...played],
+    queue,
+    latest: latestByFeed,
+  };
+  downloadTextFile('podcast-backup.json', JSON.stringify(backup, null, 2), 'application/json');
+  toast('Backup exported. Downloaded audio files are not included.');
+}
+
+async function importBackupText(text) {
+  let backup;
+  try { backup = JSON.parse(text); } catch { toast('Backup import failed: not valid JSON.', 5000); return; }
+  if (backup.app !== 'podcast-player-by-Muse' || !Array.isArray(backup.subscriptions)) {
+    toast('Backup import failed: this does not look like a backup from this app.', 5000);
+    return;
+  }
+  const { merged, added, skipped } = mergeSubscriptions(subscriptions, backup.subscriptions.map((s) => ({
+    title: s.title, xmlUrl: s.feedUrl, htmlUrl: s.link, category: s.category,
+  })));
+  // Restore full metadata for the merged-in shows.
+  const byUrl = new Map(backup.subscriptions.map((s) => [normalizeFeedUrl(s.feedUrl), s]));
+  subscriptions = merged.map((s) => ({ ...s, ...(byUrl.get(normalizeFeedUrl(s.feedUrl)) || {}) }));
+  if (backup.settings) settings = { ...settings, ...backup.settings };
+  if (backup.progress) progress = { ...backup.progress, ...progress };
+  if (Array.isArray(backup.played)) played = new Set([...played, ...backup.played]);
+  if (Array.isArray(backup.queue) && !queue.length) queue = backup.queue;
+  if (backup.latest) latestByFeed = { ...backup.latest, ...latestByFeed };
+  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest();
+  toast(`Backup imported: ${added} subscriptions added, ${skipped} already present.`, 6000);
+  navigate({ name: 'library' }, { replace: true });
+  routeStack.length = 0;
+  render();
+}
+
+// ---------------------------------------------------------------- settings
+let installPromptEvent = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPromptEvent = e;
+  if (route.name === 'settings') render();
+});
+
+function isStandalone() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+function isIos() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function settingsView() {
+  return `
+    <h2>Subscriptions</h2>
+    <div class="actions">
+      <button class="btn primary" data-action="import-opml">Import OPML</button>
+      <button class="btn" data-action="export-opml">Export OPML</button>
+    </div>
+    <p class="muted small">Import merges into your existing subscriptions and skips duplicates. You can also drag and drop an .opml file onto the page.</p>
+    <form id="addFeedForm" class="field">
+      <label for="addFeedUrl">Add by RSS feed URL</label>
+      <div class="searchbar">
+        <input type="url" id="addFeedUrl" placeholder="https://example.com/feed.xml" required>
+        <button class="btn" type="submit">Add</button>
+      </div>
+    </form>
+
+    <h2>Discover</h2>
+    <div class="field">
+      <label for="topicsInput">Topic rows (one per line)</label>
+      <textarea id="topicsInput">${esc(settings.topics.join('\n'))}</textarea>
+      <div class="actions"><button class="btn" data-action="save-topics">Save topics</button></div>
+    </div>
+
+    <h2>Playback</h2>
+    <div class="field">
+      <label>Skip back / forward (seconds)</label>
+      <input type="number" id="skipBackInput" min="5" max="120" step="5" value="${settings.skipBack}">
+      <input type="number" id="skipForwardInput" min="5" max="120" step="5" value="${settings.skipForward}">
+      <div class="actions"><button class="btn" data-action="save-skips">Save skip amounts</button></div>
+    </div>
+    <div class="field">
+      <label><input type="checkbox" id="autoCheckInput" ${settings.autoCheck ? 'checked' : ''}>
+        Check subscribed shows for new episodes when the app opens, returns to the foreground, or reconnects</label>
+    </div>
+    <div class="field">
+      <label><input type="checkbox" id="backgroundCheckInput" ${settings.backgroundCheck ? 'checked' : ''}>
+        Background checks where the browser supports them (Periodic Background Sync)</label>
+      <p class="hint">Status: ${esc(periodicSyncStatus)}. Chromium installed PWAs only, roughly every 12 hours at most, timing controlled by the browser. iOS Safari and Firefox do not implement Periodic Background Sync, so on those browsers checks happen when the app is opened or foregrounded. There is no server and no push in this app.</p>
+    </div>
+
+    <h2>Install</h2>
+    ${isStandalone()
+      ? '<p class="muted">Running as an installed app.</p>'
+      : installPromptEvent
+        ? '<div class="actions"><button class="btn primary" data-action="install-app">Install app</button></div>'
+        : isIos()
+          ? '<p class="muted">On iPhone/iPad: tap Share, then “Add to Home Screen” to install. Installed, the app launches offline and keeps downloads on the device.</p>'
+          : '<p class="muted">Use your browser menu (“Install app” / “Add to Home Screen”) to install.</p>'}
+
+    <h2>Your data</h2>
+    <p class="muted">Subscriptions, progress, queue and settings live in this browser's local storage. Downloaded episodes live in IndexedDB on this device. Nothing is sent anywhere except the requests needed to search directories and fetch feeds/audio. No accounts, no analytics, no tracking.</p>
+    <div class="actions">
+      <button class="btn" data-action="export-backup">Export JSON backup</button>
+      <button class="btn" data-action="import-backup">Import JSON backup</button>
+      <button class="btn danger" data-action="clear-data">Erase all local data</button>
+    </div>
+
+    <h2>About</h2>
+    <p class="muted">Static PWA — no server of its own. Search and trending call Podcast Robot (Podcast Index) directly from your browser; if that service rejects browser calls, search falls back to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then from Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
+}
+
+// ------------------------------------------------------------------ render
+const TITLES = { library: 'Podcasts', discover: 'Discover', downloads: 'Downloads', settings: 'Settings', show: 'Show', episode: 'Episode' };
+
+function render() {
+  const tabForRoute = ['library', 'discover', 'downloads', 'settings'].includes(route.name) ? route.name : null;
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.tab === tabForRoute);
+  });
+  $('#backBtn').classList.toggle('hidden', routeStack.length === 0);
+  $('#appTitle').textContent = route.name === 'show' && showState.show
+    ? showState.show.title
+    : route.name === 'episode' && episodeState.show
+      ? episodeState.show.title
+      : TITLES[route.name] || 'Podcasts';
+
+  // Preserve in-progress typing in search/settings across re-renders.
+  const activeId = document.activeElement?.id;
+  const activeValue = activeId ? document.activeElement.value : null;
+  const activeStart = activeId ? document.activeElement.selectionStart : null;
+
+  viewEl.innerHTML = route.name === 'library' ? libraryView()
+    : route.name === 'discover' ? discoverView()
+    : route.name === 'downloads' ? downloadsView()
+    : route.name === 'settings' ? settingsView()
+    : route.name === 'show' ? showView()
+    : route.name === 'episode' ? episodeView()
+    : '';
+
+  if (activeId && activeValue !== null) {
+    const el = document.getElementById(activeId);
+    if (el && el.value !== activeValue) {
+      el.value = activeValue;
+      el.focus();
+      try { el.setSelectionRange(activeStart, activeStart); } catch { /* non-text input */ }
+    }
+  }
+  updatePlayerUi();
+}
+
+// ----------------------------------------------------------------- actions
+async function handleAction(action, el) {
+  const feed = el.dataset.feed;
+  const key = el.dataset.key;
+  switch (action) {
+    case 'goto': {
+      routeStack.length = 0;
+      navigate({ name: el.dataset.tab }, { replace: true });
+      if (el.dataset.tab === 'discover') loadDiscover();
+      if (el.dataset.tab === 'downloads') { downloadsList = await refreshDownloadIndex(); render(); }
+      break;
+    }
+    case 'open-show': openShow(feed); break;
+    case 'open-episode': {
+      const entry = episodeRegistry.get(key);
+      if (entry) openEpisode(entry.ep, entry.show);
+      break;
+    }
+    case 'play-episode': {
+      const entry = episodeRegistry.get(key);
+      if (!entry) break;
+      if (current && episodeKey(current.ep) === key) togglePlay();
+      else await playEpisode(entry.ep, entry.show);
+      render();
+      break;
+    }
+    case 'play-latest': {
+      const eps = showState.data?.episodes;
+      if (eps?.length) await playEpisode(eps[0], showState.data.show);
+      break;
+    }
+    case 'queue-episode': {
+      const entry = episodeRegistry.get(key);
+      if (entry) addToQueue(entry.ep, entry.show);
+      break;
+    }
+    case 'download-episode': {
+      const entry = episodeRegistry.get(key);
+      if (!entry) break;
+      if (downloadedKeys.has(key)) {
+        toast(`Already downloaded (${formatBytes(downloadedKeys.get(key))}). Delete it from Downloads to free space.`);
+      } else {
+        downloadEpisode(entry.ep, entry.show);
+      }
+      break;
+    }
+    case 'delete-download': {
+      await downloadDelete(key);
+      downloadedKeys.delete(key);
+      downloadsList = await refreshDownloadIndex();
+      toast('Download deleted.');
+      render();
+      break;
+    }
+    case 'toggle-subscribe': {
+      if (isSubscribed(feed)) unsubscribe(feed);
+      else {
+        const show = showRegistry.get(feed) || (showState.show?.feedUrl === feed ? showState.show : null);
+        if (show) subscribe(show);
+      }
+      render();
+      break;
+    }
+    case 'toggle-played': {
+      markPlayed(key, !played.has(key));
+      render();
+      break;
+    }
+    case 'seek-to': {
+      const seconds = Number(el.dataset.seconds);
+      const ep = episodeState.ep;
+      const show = episodeState.show;
+      if (current && ep && episodeKey(current.ep) === episodeKey(ep)) {
+        audio.currentTime = seconds;
+        audio.play().catch(() => {});
+        updatePlayerUi();
+      } else if (ep && show) {
+        await playEpisode(ep, show, { startAt: seconds });
+      }
+      break;
+    }
+    case 'refresh-latest': refreshLatest({ manual: true }); break;
+    case 'import-opml': $('#opmlFile').click(); break;
+    case 'export-opml': exportOpml(); break;
+    case 'export-backup': exportBackup(); break;
+    case 'import-backup': $('#backupFile').click(); break;
+    case 'save-topics': {
+      const topics = $('#topicsInput').value.split('\n').map((t) => t.trim()).filter(Boolean);
+      settings.topics = topics.length ? topics : DEFAULT_TOPICS;
+      saveSettings();
+      discoverState.topics.clear();
+      toast('Topics saved.');
+      render();
+      break;
+    }
+    case 'save-skips': {
+      settings.skipBack = clamp(Number($('#skipBackInput').value) || 15, 5, 120);
+      settings.skipForward = clamp(Number($('#skipForwardInput').value) || 30, 5, 120);
+      saveSettings();
+      skipLabels();
+      toast(`Skip back ${settings.skipBack}s, forward ${settings.skipForward}s.`);
+      break;
+    }
+    case 'install-app': {
+      if (installPromptEvent) {
+        installPromptEvent.prompt();
+        await installPromptEvent.userChoice.catch(() => {});
+        installPromptEvent = null;
+        render();
+      }
+      break;
+    }
+    case 'clear-data': {
+      if (!confirm('Erase all subscriptions, progress, queue, settings and downloads stored on this device? Export an OPML or JSON backup first if you want to keep them.')) break;
+      localStorage.clear();
+      const all = await downloadsAll();
+      for (const d of all) await downloadDelete(d.key);
+      subscriptions = []; progress = {}; played = new Set(); queue = [];
+      latestByFeed = {}; ackedLatest = {}; lastCheckAt = null;
+      downloadedKeys.clear(); downloadsList = [];
+      mirrorToIdb();
+      toast('All local data erased.');
+      routeStack.length = 0;
+      navigate({ name: 'library' }, { replace: true });
+      break;
+    }
+    case 'queue-play': {
+      const [item] = queue.splice(Number(el.dataset.index), 1);
+      saveQueue();
+      if (item) await playEpisode(item.ep, item.show);
+      renderQueue();
+      break;
+    }
+    case 'queue-remove': {
+      queue.splice(Number(el.dataset.index), 1);
+      saveQueue();
+      renderQueue();
+      break;
+    }
+    default: break;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (el) handleAction(el.dataset.action, el);
+});
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => handleAction('goto', tab));
+});
+$('#backBtn').addEventListener('click', goBack);
+$('#refreshBtn').addEventListener('click', () => refreshLatest({ manual: true }));
+
+document.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (e.target.id === 'searchForm') {
+    const query = $('#searchInput').value.trim();
+    if (!query) {
+      discoverState.results = null;
+      discoverState.query = '';
+      render();
+      loadDiscover();
+      return;
+    }
+    discoverState.query = query;
+    viewEl.innerHTML = '<p class="spinner">Searching…</p>';
+    try {
+      const { shows, note } = await searchShows(query, 30);
+      discoverState.results = shows;
+      discoverState.note = note;
+      registerShows(shows);
+    } catch (err) {
+      discoverState.results = [];
+      discoverState.note = `Search failed: ${err.message}`;
+    }
+    render();
+  }
+  if (e.target.id === 'addFeedForm') {
+    const feedUrl = $('#addFeedUrl').value.trim();
+    if (!feedUrl) return;
+    const hint = { feedUrl, title: feedUrl };
+    registerShows([hint]);
+    toast('Fetching feed…');
+    try {
+      const data = await loadShow(hint, { force: true });
+      registerShows([data.show]);
+      subscribe(data.show);
+      openShow(feedUrl);
+    } catch (err) {
+      // Still allow subscribing to a feed the browser cannot read right now;
+      // enrichment / future checks may succeed, and OPML export keeps it.
+      if (confirm(`This feed could not be read from the browser (${err.message}). Subscribe anyway with just the URL?`)) {
+        subscribe(hint);
+        queueEnrichment([hint]);
+        render();
+      }
+    }
+  }
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'autoCheckInput') {
+    settings.autoCheck = e.target.checked;
+    saveSettings();
+  }
+  if (e.target.id === 'backgroundCheckInput') {
+    settings.backgroundCheck = e.target.checked;
+    saveSettings();
+    setupPeriodicSync();
+  }
+});
+
+// OPML import: file picker + drag and drop.
+$('#opmlFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) importOpmlText(await file.text(), file.name);
+});
+$('#backupFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) importBackupText(await file.text());
+});
+window.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  document.body.classList.add('drop-active');
+});
+window.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) document.body.classList.remove('drop-active');
+});
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  document.body.classList.remove('drop-active');
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  if (/\.json$/i.test(file.name)) importBackupText(text);
+  else importOpmlText(text, file.name);
+});
+
+// Player chrome wiring.
+$('#miniPlay').addEventListener('click', togglePlay);
+$('#playBtn').addEventListener('click', togglePlay);
+$('#miniBack').addEventListener('click', () => seekBy(-settings.skipBack));
+$('#miniFwd').addEventListener('click', () => seekBy(settings.skipForward));
+$('#backBtn2').addEventListener('click', () => seekBy(-settings.skipBack));
+$('#fwdBtn2').addEventListener('click', () => seekBy(settings.skipForward));
+$('#nextBtn').addEventListener('click', playNextInQueue);
+$('#prevBtn').addEventListener('click', () => { audio.currentTime = 0; });
+$('#miniInfo').addEventListener('click', () => {
+  $('#playerSheet').classList.remove('hidden');
+  renderQueue();
+  updatePlayerUi();
+});
+$('#sheetClose').addEventListener('click', () => $('#playerSheet').classList.add('hidden'));
+$('#sheetQueueBtn').addEventListener('click', () => {
+  $('#queueBox').classList.toggle('hidden');
+  renderQueue();
+});
+$('#sheetNotesBtn').addEventListener('click', () => {
+  if (!current) return;
+  $('#playerSheet').classList.add('hidden');
+  openEpisode(current.ep, current.show);
+});
+$('#sheetDownloadBtn').addEventListener('click', () => {
+  if (current && !downloadedKeys.has(episodeKey(current.ep))) downloadEpisode(current.ep, current.show);
+});
+$('#sheetPlayedBtn').addEventListener('click', () => {
+  if (!current) return;
+  const key = episodeKey(current.ep);
+  markPlayed(key, !played.has(key));
+  updatePlayerUi();
+  render();
+});
+const seekEl = $('#seek');
+seekEl.addEventListener('pointerdown', () => { seekScrubbing = true; });
+seekEl.addEventListener('input', () => {
+  const dur = Number.isFinite(audio.duration) ? audio.duration : (current?.ep.durationSec || 0);
+  if (dur) $('#timeNow').textContent = formatTime((Number(seekEl.value) / 1000) * dur);
+});
+seekEl.addEventListener('change', () => {
+  const dur = Number.isFinite(audio.duration) ? audio.duration : (current?.ep.durationSec || 0);
+  if (dur) audio.currentTime = (Number(seekEl.value) / 1000) * dur;
+  seekScrubbing = false;
+  updatePlayerUi();
+});
+$('#speedSel').addEventListener('change', (e) => {
+  settings.speed = Number(e.target.value) || 1;
+  audio.playbackRate = settings.speed;
+  saveSettings();
+});
+$('#sleepSel').addEventListener('change', (e) => setSleepTimer(e.target.value));
+$('#volume').addEventListener('input', (e) => { audio.volume = Number(e.target.value); });
+if (isIos()) $('#volumeWrap').classList.add('hidden'); // iOS ignores web volume control
+
+// -------------------------------------------------------------------- init
+async function init() {
+  $('#speedSel').value = String(settings.speed || 1);
+  audio.playbackRate = settings.speed || 1;
+  skipLabels();
+  registerShows(subscriptions);
+  await refreshDownloadIndex();
+  render();
+  mirrorToIdb();
+  // Resolve Apple ids / missing metadata for existing subscriptions in the
+  // background (throttled, cached) so the Apple episode fallback is ready
+  // for CORS-blocked feeds.
+  const needsEnrichment = subscriptions.filter((s) => !s.itunesId || !s.image || !s.author);
+  if (needsEnrichment.length) queueEnrichment(needsEnrichment);
+  await readSwInbox();
+  // Acknowledge latest episodes once the library has been seen.
+  for (const sub of subscriptions) {
+    if (latestByFeed[sub.feedUrl]) ackedLatest[sub.feedUrl] = episodeKey(latestByFeed[sub.feedUrl]);
+  }
+  LS.set('ackedLatest', ackedLatest);
+  if (settings.autoCheck && subscriptions.length) {
+    refreshLatest().catch(() => {});
+  }
+  // Foreground / reconnect checks, throttled to every 15 minutes.
+  let lastForegroundCheck = Date.now();
+  const maybeCheck = () => {
+    if (!settings.autoCheck || !subscriptions.length) return;
+    if (Date.now() - lastForegroundCheck < 15 * 60 * 1000) return;
+    lastForegroundCheck = Date.now();
+    readSwInbox();
+    refreshLatest().catch(() => {});
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') maybeCheck();
+  });
+  window.addEventListener('online', maybeCheck);
+
+  if ('serviceWorker' in navigator) {
+    try {
+      await navigator.serviceWorker.register('sw.js');
+      setupPeriodicSync();
+    } catch { /* offline shell unavailable; app still works online */ }
+  }
+}
+
+init();

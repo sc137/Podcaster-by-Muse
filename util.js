@@ -1,0 +1,98 @@
+// util.js — pure helpers shared by the PWA and Node tests. No DOM access.
+
+export function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Seconds -> "1:02:03" or "2:03". */
+export function formatTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** Seconds -> "1h 5m" / "42m" / "30s" for episode rows. */
+export function formatDuration(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  if (m > 0) return `${m}m`;
+  return `${total}s`;
+}
+
+/** Parse "1:02:03", "02:03" or plain seconds into seconds. NaN if invalid. */
+export function parseTimecode(text) {
+  const t = String(text || '').trim();
+  const m = t.match(/^(?:(\d+):)?([0-5]?\d):([0-5]\d)$/);
+  if (m) return (Number(m[1] || 0) * 3600) + (Number(m[2]) * 60) + Number(m[3]);
+  if (/^\d+(?:\.\d+)?$/.test(t)) return Number(t);
+  return NaN;
+}
+
+// Matches H:MM:SS or M:SS / MM:SS timecodes that stand alone in text.
+// The lookarounds avoid matching inside longer digit/colon runs (e.g. dates
+// like 2026-12-23, ratios, or 1:2:3:4). Minutes may exceed 59 only in the
+// M:SS form when there is no hours part (e.g. "90:00").
+const TIMECODE_RE = /(?<![\d:])(?:(\d{1,2}):([0-5]\d):([0-5]\d)|(\d{1,3}):([0-5]\d))(?![\d:])/g;
+
+/**
+ * Split text into segments: { text } for plain runs and
+ * { text, seconds } for timecodes. Used to render tappable seek links
+ * in show notes without touching markup.
+ */
+export function splitTimecodes(text) {
+  const input = String(text ?? '');
+  const segments = [];
+  let last = 0;
+  TIMECODE_RE.lastIndex = 0;
+  let m;
+  while ((m = TIMECODE_RE.exec(input)) !== null) {
+    const seconds = m[1] !== undefined
+      ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])
+      : Number(m[4]) * 60 + Number(m[5]);
+    if (m.index > last) segments.push({ text: input.slice(last, m.index) });
+    segments.push({ text: m[0], seconds });
+    last = m.index + m[0].length;
+  }
+  if (last < input.length) segments.push({ text: input.slice(last) });
+  return segments;
+}
+
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i += 1; }
+  const rounded = value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\.0$/, '');
+  return `${rounded} ${units[i]}`;
+}
+
+export function formatDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+/** Stable key for an episode across sources: guid, else audio URL, else id. */
+export function episodeKey(ep) {
+  if (!ep) return '';
+  return String(ep.guid || ep.audioUrl || ep.episodeId || ep.title || '');
+}
+
+export function clamp(n, min, max) {
+  return Math.min(max, Math.max(min, n));
+}

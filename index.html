@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Podcast Player by Muse</title>
+<meta name="description" content="A local-first podcast player PWA. Subscriptions, progress and downloads stay on your device. OPML import/export.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Podcasts">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="appbar">
+  <button id="backBtn" class="iconbtn hidden" aria-label="Back">&#8592;</button>
+  <h1 id="appTitle">Podcasts</h1>
+  <span class="spacer"></span>
+  <button id="refreshBtn" class="iconbtn" aria-label="Check for new episodes" title="Check for new episodes">&#8635;</button>
+</header>
+
+<main id="view" aria-live="polite"></main>
+
+<nav class="tabbar" aria-label="Main">
+  <button data-tab="library" class="tab active"><span class="tabicon">&#9776;</span>Library</button>
+  <button data-tab="discover" class="tab"><span class="tabicon">&#8981;</span>Discover</button>
+  <button data-tab="downloads" class="tab"><span class="tabicon">&#8595;</span>Downloads</button>
+  <button data-tab="settings" class="tab"><span class="tabicon">&#9881;</span>Settings</button>
+</nav>
+
+<section id="miniPlayer" class="mini hidden" aria-label="Now playing">
+  <img id="miniArt" alt="" width="48" height="48">
+  <button id="miniInfo" class="mini-info">
+    <span id="miniTitle" class="mini-title"></span>
+    <span id="miniShow" class="mini-show"></span>
+    <span class="mini-progress"><span id="miniProgressBar"></span></span>
+  </button>
+  <button id="miniBack" class="iconbtn" aria-label="Skip back"></button>
+  <button id="miniPlay" class="playbtn" aria-label="Play or pause">&#9654;</button>
+  <button id="miniFwd" class="iconbtn" aria-label="Skip forward"></button>
+</section>
+
+<section id="playerSheet" class="sheet hidden" aria-label="Player">
+  <div class="sheet-head">
+    <button id="sheetClose" class="iconbtn" aria-label="Close player">&#8964;</button>
+    <span id="sheetShow" class="sheet-show"></span>
+    <button id="sheetQueueBtn" class="iconbtn" aria-label="Queue">&#9776;</button>
+  </div>
+  <div class="sheet-body">
+    <img id="sheetArt" alt="" width="260" height="260">
+    <h2 id="sheetTitle"></h2>
+    <p id="sheetMeta" class="muted"></p>
+    <div class="seekwrap">
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <div class="seek-times"><span id="timeNow">0:00</span><span id="timeLeft">-0:00</span></div>
+    </div>
+    <div class="controls">
+      <button id="prevBtn" class="iconbtn big" aria-label="Previous in queue">&#9198;</button>
+      <button id="backBtn2" class="skipbtn" aria-label="Skip back"></button>
+      <button id="playBtn" class="playbtn huge" aria-label="Play or pause">&#9654;</button>
+      <button id="fwdBtn2" class="skipbtn" aria-label="Skip forward"></button>
+      <button id="nextBtn" class="iconbtn big" aria-label="Next in queue">&#9197;</button>
+    </div>
+    <div class="player-options">
+      <label>Speed
+        <select id="speedSel" aria-label="Playback speed">
+          <option value="0.75">0.75&times;</option>
+          <option value="1" selected>1&times;</option>
+          <option value="1.25">1.25&times;</option>
+          <option value="1.5">1.5&times;</option>
+          <option value="1.75">1.75&times;</option>
+          <option value="2">2&times;</option>
+          <option value="2.5">2.5&times;</option>
+          <option value="3">3&times;</option>
+        </select>
+      </label>
+      <label>Sleep
+        <select id="sleepSel" aria-label="Sleep timer">
+          <option value="0" selected>Off</option>
+          <option value="5">5 min</option>
+          <option value="10">10 min</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="45">45 min</option>
+          <option value="60">60 min</option>
+          <option value="episode">End of episode</option>
+        </select>
+      </label>
+      <label id="volumeWrap">Volume
+        <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+      </label>
+    </div>
+    <p id="sleepStatus" class="muted small"></p>
+    <div class="sheet-actions">
+      <button id="sheetNotesBtn" class="btn">Show notes</button>
+      <button id="sheetDownloadBtn" class="btn">Download</button>
+      <button id="sheetPlayedBtn" class="btn">Mark played</button>
+    </div>
+    <div id="queueBox" class="queue hidden">
+      <h3>Up next</h3>
+      <div id="queueList"></div>
+    </div>
+  </div>
+</section>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<input id="opmlFile" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" class="hidden">
+<input id="backupFile" type="file" accept=".json,application/json" class="hidden">
+<audio id="audio" preload="metadata"></audio>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
