@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sample subscriptions to try the OPML importer. Real public feeds,
+     verified 2026-12-23. Import via Settings > Import OPML. -->
+<opml version="2.0">
+  <head>
+    <title>Sample podcast subscriptions</title>
+  </head>
+  <body>
+    <outline text="Tech" title="Tech">
+      <outline text="This Week in Tech (Audio)" title="This Week in Tech (Audio)" type="rss" xmlUrl="https://rss.pdrl.fm/acfcd4/feeds.twit.tv/twit.xml" htmlUrl="https://podcasts.apple.com/us/podcast/this-week-in-tech-audio/id73329404"/>
+      <outline text="Security Now (Audio)" title="Security Now (Audio)" type="rss" xmlUrl="https://rss.pdrl.fm/f84ea4/feeds.twit.tv/sn.xml" htmlUrl="https://podcasts.apple.com/us/podcast/security-now-audio/id79016499"/>
+      <outline text="MacBreak Weekly (Audio)" title="MacBreak Weekly (Audio)" type="rss" xmlUrl="https://rss.pdrl.fm/fb723f/feeds.twit.tv/mbw.xml" htmlUrl="https://podcasts.apple.com/us/podcast/macbreak-weekly-audio/id179237749"/>
+      <outline text="Accidental Tech Podcast" title="Accidental Tech Podcast" type="rss" xmlUrl="https://cdn.atp.fm/rss/public?wtvryzdm" htmlUrl="https://podcasts.apple.com/us/podcast/accidental-tech-podcast/id617416468"/>
+    </outline>
+  </body>
+</opml>
