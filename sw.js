@@ -9,7 +9,7 @@
 // latest-episode state into IndexedDB ('kv' store). Background check results
 // are written to kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v5';
+const CACHE = 'podcast-player-shell-v6';
 const SHELL = [
   './',
   'index.html',
@@ -58,9 +58,11 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(() => cached || caches.match('index.html'));
-      // Stale-while-revalidate for the shell; navigations prefer network
-      // so updates land quickly, falling back to cache offline.
-      return request.mode === 'navigate' ? network : (cached || network);
+      // Network-first for the whole shell so a new deploy is what runs
+      // on the next load; cache is the offline fallback only. (The old
+      // stale-while-revalidate served the previous app.js for one extra
+      // launch, which made installed PWAs look stuck on old versions.)
+      return network;
     }),
   );
 });

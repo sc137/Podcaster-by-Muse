@@ -30,7 +30,7 @@ const viewEl = $('#view');
 const audio = $('#audio');
 
 const DEFAULT_ROBOT_ENDPOINT = 'https://podcastindexrobot.com/mcp';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const DEFAULT_TOPICS = ['technology', 'artificial intelligence', 'cyber security', 'macOS', 'TWiT'];
 
 // ---------------------------------------------------------------- storage
@@ -1754,6 +1754,8 @@ function settingsView() {
 
     <h2>About</h2>
     <p class="muted"><strong>Podcast Player by Muse — version ${APP_VERSION}</strong></p>
+    <div class="actions"><button class="btn" data-action="check-update">Check for updates</button></div>
+    <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads and Podcast Index key are kept.</p>
     <p class="muted">Static PWA — no server of its own. With a Podcast Index API key saved above, search, trending, and episode lists come directly from Podcast Index. Without one, search and trending call Podcast Robot; if that service rejects browser calls, search falls back to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
@@ -1897,6 +1899,24 @@ async function handleAction(action, el) {
       saveSettings();
       skipLabels();
       toast(`Skip back ${settings.skipBack}s, forward ${settings.skipForward}s.`);
+      break;
+    }
+    case 'check-update': {
+      toast('Checking for updates…');
+      try {
+        if ('serviceWorker' in navigator) {
+          const registration = await navigator.serviceWorker.getRegistration();
+          if (registration) await registration.update();
+        }
+        // Drop cached app-shell files so the reload fetches fresh copies.
+        // localStorage / IndexedDB (subscriptions, progress, downloads,
+        // Podcast Index key) are untouched.
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.filter((k) => k.startsWith('podcast-player-shell')).map((k) => caches.delete(k)));
+        }
+      } catch { /* reload anyway */ }
+      location.reload();
       break;
     }
     case 'save-pi': {
@@ -2154,7 +2174,29 @@ async function init() {
 
   if ('serviceWorker' in navigator) {
     try {
-      await navigator.serviceWorker.register('sw.js');
+      const registration = await navigator.serviceWorker.register('sw.js');
+      // Installed PWAs (especially iOS) may resume for days without a
+      // navigation, which is when browsers normally check for a new
+      // service worker. Check explicitly on launch, on return to the
+      // foreground, and on reconnect; reload once when a new worker
+      // takes control so the new shell is what actually runs.
+      let reloadingForUpdate = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloadingForUpdate) return;
+        // Do not interrupt playback for an update; it applies next launch.
+        if (current && !audio.paused) {
+          toast('An update is ready and will apply next time the app opens.', 6000);
+          return;
+        }
+        reloadingForUpdate = true;
+        location.reload();
+      });
+      const checkForUpdate = () => registration.update().catch(() => {});
+      checkForUpdate();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkForUpdate();
+      });
+      window.addEventListener('online', checkForUpdate);
       setupPeriodicSync();
     } catch { /* offline shell unavailable; app still works online */ }
   }
