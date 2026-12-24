@@ -38,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.8';
+const APP_VERSION = '1.7.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2367,7 +2367,7 @@ function exportBackup() {
   // Podcast Index credentials never leave the device in a backup file.
   const { piApiKey, piApiSecret, ...safeSettings } = settings;
   const backup = {
-    app: 'podcast-player-by-Muse',
+    app: 'podcaster',
     version: 1,
     exportedAt: new Date().toISOString(),
     subscriptions,
@@ -2385,7 +2385,8 @@ function exportBackup() {
 async function importBackupText(text) {
   let backup;
   try { backup = JSON.parse(text); } catch { toast('Backup import failed: not valid JSON.', 5000); return; }
-  if (backup.app !== 'podcast-player-by-Muse' || !Array.isArray(backup.subscriptions)) {
+  // Accept backups from before the Podcaster rename too.
+  if (!['podcaster', 'podcast-player-by-Muse'].includes(backup.app) || !Array.isArray(backup.subscriptions)) {
     toast('Backup import failed: this does not look like a backup from this app.', 5000);
     return;
   }
@@ -2493,7 +2494,7 @@ function onboardingView() {
     <div class="onboard">
       ${progress}
       <img class="onboard-icon" src="apple-touch-icon.png" alt="" width="112" height="112">
-      <h2>Welcome to Podcast Player by Muse</h2>
+      <h2>Welcome to Podcaster</h2>
       <p>A podcast player that runs entirely in your browser. No account,
       no tracking: your subscriptions, progress and downloads stay on this
       device. Bring your shows with OPML import, take them anywhere with
@@ -2664,7 +2665,7 @@ function settingsView() {
     </div>
 
     <h2>About</h2>
-    <p class="muted"><strong>Podcast Player by Muse — version ${APP_VERSION}</strong></p>
+    <p class="muted"><strong>Podcaster — version ${APP_VERSION}</strong></p>
     ${featuredSub
       ? `<div class="actions">
            <button class="btn" disabled>✓ Subscribed to ${esc(FEATURED_SHOW.title)}</button>

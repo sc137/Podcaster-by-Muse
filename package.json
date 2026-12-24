@@ -1,11 +1,11 @@
 {
   "description": "A local-first podcast player PWA. Static files only, no build step.",
-  "name": "podcast-player-by-Muse",
+  "name": "podcaster",
   "private": true,
   "scripts": {
     "start": "python3 -m http.server 8000",
     "test": "node --test"
   },
   "type": "module",
-  "version": "1.6.8"
+  "version": "1.7.0"
 }

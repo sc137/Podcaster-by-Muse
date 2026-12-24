@@ -1,6 +1,6 @@
-<img src="icon-192.png" alt="Podcast Player by Muse fox icon" width="96" align="left">
+<img src="icon-192.png" alt="Podcaster fox icon" width="96" align="left">
 
-# Podcast Player by Muse
+# Podcaster
 
 A friendly podcast player that runs in your browser — no account, no
 app store, and your subscriptions, progress, and downloads stay on

@@ -351,7 +351,7 @@ export function createRobotClient({
       params: {
         protocolVersion: ROBOT_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: 'podcast-player-by-muse', version: appVersion },
+        clientInfo: { name: 'podcaster', version: appVersion },
       },
     });
     if (message?.error) throw new Error(message.error.message || 'Podcast Robot initialize failed.');

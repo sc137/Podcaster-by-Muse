@@ -35,10 +35,10 @@
   ],
   "id": "./",
   "lang": "en",
-  "name": "Podcast Player by Muse",
+  "name": "Podcaster",
   "orientation": "portrait",
   "scope": "./",
-  "short_name": "Podcasts",
+  "short_name": "Podcaster",
   "start_url": "./",
   "theme_color": "#ffffff"
 }
