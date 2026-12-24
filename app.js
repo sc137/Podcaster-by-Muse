@@ -38,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.7.3';
+const APP_VERSION = '1.7.4';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2668,8 +2668,8 @@ function settingsView() {
     </details>
 
     <h2>About</h2>
-    <p class="muted">Made by <a href="https://cantus.us/projects" target="_blank" rel="noopener noreferrer">Sable Cantus</a></p>
     <p class="muted"><strong>Podcaster — version ${APP_VERSION}</strong></p>
+    <p class="muted">Made by <a href="https://cantus.us/projects" target="_blank" rel="noopener noreferrer">Sable Cantus</a></p>
     ${featuredSub
       ? `<div class="actions">
            <button class="btn" disabled>✓ Subscribed to ${esc(FEATURED_SHOW.title)}</button>
