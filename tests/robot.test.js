@@ -147,6 +147,20 @@ test('client sends stateless tools/call with MCP headers and prefs', async () =>
   });
 });
 
+test('client coerces numeric prefs follows to strings (Robot empties otherwise)', async () => {
+  let sent;
+  const client = createRobotClient({
+    throttleMs: 0,
+    prefs: () => ({ topics: ['technology'], follows: [738797, 'https://feeds.twit.tv/sn.xml', null] }),
+    fetchImpl: async (url, init) => {
+      sent = JSON.parse(init.body);
+      return toolResponse({ count: 0, live: [] });
+    },
+  });
+  await client.liveNow(20);
+  assert.deepEqual(sent.params.arguments.prefs.follows, ['738797', 'https://feeds.twit.tv/sn.xml']);
+});
+
 test('client episodes uses full_text and maps episodes', async () => {
   let sent;
   const client = createRobotClient({

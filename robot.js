@@ -324,7 +324,12 @@ export function createRobotClient({
     const wait = Math.max(0, lastCallAt + throttleMs - Date.now());
     if (wait) await new Promise((r) => setTimeout(r, wait));
     lastCallAt = Date.now();
-    const prefsValue = typeof prefs === 'function' ? prefs() : prefs;
+    const rawPrefs = typeof prefs === 'function' ? prefs() : prefs;
+    // Robot returns an empty response when prefs.follows contains
+    // numbers (verified 2026-12-24); coerce follow refs to strings.
+    const prefsValue = rawPrefs && Array.isArray(rawPrefs.follows)
+      ? { ...rawPrefs, follows: rawPrefs.follows.filter(Boolean).map(String) }
+      : rawPrefs;
     const payload = {
       jsonrpc: '2.0',
       id: nextId++,

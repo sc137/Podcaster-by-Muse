@@ -36,7 +36,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -100,7 +100,10 @@ function toast(msg, ms = 3600) {
 function prefs() {
   return {
     topics: settings.topics,
-    follows: subscriptions.map((s) => s.feedId || s.feedUrl).filter(Boolean),
+    // Feed IDs must be strings: Robot returns an empty response for
+    // every tool when follows contains numbers (verified 2026-12-24 —
+    // this silently killed Live now, which has no fallback source).
+    follows: subscriptions.map((s) => s.feedId || s.feedUrl).filter(Boolean).map(String),
   };
 }
 
@@ -1176,7 +1179,7 @@ function renderQueue() {
 // ------------------------------------------------------------------ views
 let route = { name: 'library' };
 const routeStack = [];
-let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0 };
+let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0, liveError: '' };
 let showState = { show: null, data: null, error: '', loading: false };
 let episodeState = { ep: null, show: null, notes: null, notesError: '', chapters: null, transcript: null, loadingNotes: false };
 
@@ -1282,11 +1285,15 @@ async function loadLive({ force = false } = {}) {
   try {
     const items = await robot.liveNow(20);
     discoverState.live = items;
+    discoverState.liveError = '';
     discoverState.liveAt = Date.now();
     registerLive(items);
-  } catch {
-    // Robot unavailable: hide the section; Discover fallbacks unchanged.
+  } catch (e) {
+    // Keep any previously loaded items; otherwise show an honest
+    // unavailable notice with Refresh instead of hiding the section.
+    // liveAt is stamped so the 60s auto-refresh retries after error.
     if (discoverState.live === null) discoverState.live = [];
+    discoverState.liveError = e?.message || 'Live shows unavailable right now.';
     discoverState.liveAt = Date.now();
   } finally {
     liveLoading = false;
@@ -1315,10 +1322,15 @@ function liveCard(ep) {
 }
 function liveSectionHtml() {
   const live = discoverState.live;
-  if (live === null) return '<h2>Live now</h2><p class="spinner">Checking who is live…</p>';
-  if (!live.length) return '';
-  return `<h2>Live now <span class="badge live-badge">● LIVE</span>
-      <button class="btn small" data-action="refresh-live" style="float:right">Refresh</button></h2>
+  const head = `<h2>Live now${live?.length ? ' <span class="badge live-badge">● LIVE</span>' : ''}
+      <button class="btn small" data-action="refresh-live" style="float:right">Refresh</button></h2>`;
+  if (live === null) return `${head}<p class="spinner">Checking who is live…</p>`;
+  if (!live.length) {
+    return head + (discoverState.liveError
+      ? '<p class="muted">Live shows unavailable right now.</p>'
+      : '<p class="muted">No live shows right now.</p>');
+  }
+  return `${head}
     <div class="hscroll">${live.slice(0, 20).map(liveCard).join('')}</div>
     <p class="muted small">Live podcast streams, via Podcast Robot. Tap to listen now.</p>`;
 }
