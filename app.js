@@ -30,13 +30,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.2';
+const APP_VERSION = '1.6.3';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -1278,14 +1278,56 @@ function liveForFeedId(feedId) {
   if (!feedId || !discoverState.live?.length) return null;
   return discoverState.live.find((item) => String(item.feedId) === String(feedId)) || null;
 }
-const LIVE_TTL = 60 * 1000;
+// Auto-refresh cadence: a 60s cycle rebuilt Discover mid-swipe and
+// reset the carousel (user report 2026-12-24). Five minutes is plenty
+// for "who is live"; the Refresh button forces an immediate check.
+const LIVE_TTL = 5 * 60 * 1000;
+// After the user touches a carousel, automatic refresh waits this
+// long past the last interaction instead of landing mid-swipe.
+const LIVE_QUIET_MS = 30 * 1000;
 let liveLoading = false;
+let liveLastInteractionAt = 0;
+let liveRetryTimer = null;
+function markCarouselInteraction(event) {
+  if (event.target?.closest?.('.hscroll')) liveLastInteractionAt = Date.now();
+}
+// Delegated once on the view container; survives render() rebuilds
+// because #view itself is never replaced. pointerup/touchend stamp
+// the release, so the quiet window runs from the end of the swipe
+// (momentum included), not just its start.
+for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'wheel']) {
+  viewEl.addEventListener(type, markCarouselInteraction, { passive: true });
+}
+function scheduleLiveRetry() {
+  if (liveRetryTimer) return;
+  const wait = Math.max(250, liveLastInteractionAt + LIVE_QUIET_MS - Date.now() + 250);
+  liveRetryTimer = setTimeout(() => {
+    liveRetryTimer = null;
+    if (!document.hidden && ['discover', 'library'].includes(route.name)) loadLive();
+  }, wait);
+}
 async function loadLive({ force = false } = {}) {
   if (liveLoading) return;
+  if (force && liveRetryTimer) { clearTimeout(liveRetryTimer); liveRetryTimer = null; }
   if (!force && discoverState.live !== null && Date.now() - discoverState.liveAt < LIVE_TTL) return;
+  // Defer automatic refresh while the user is swiping a carousel.
+  // First load (live === null) and manual Refresh are never deferred.
+  if (!force && discoverState.live !== null
+      && shouldDeferLiveRefresh(liveLastInteractionAt, Date.now(), LIVE_QUIET_MS)) {
+    scheduleLiveRetry();
+    return;
+  }
   liveLoading = true;
+  const wasUnloaded = discoverState.live === null;
+  let changed = true;
   try {
     const items = await robot.liveNow(50); // fetch extra; dedupe may drop repeats, UI shows 20
+    // Same shows in the same order: stamp the check and skip the
+    // re-render entirely, so nothing on screen moves. First load and
+    // manual Refresh always render (spinner -> result, tap feedback).
+    changed = force || wasUnloaded
+      || liveItemsSignature(items) !== liveItemsSignature(discoverState.live)
+      || Boolean(discoverState.liveError && !items.length);
     discoverState.live = items;
     discoverState.liveError = '';
     discoverState.liveAt = Date.now();
@@ -1293,14 +1335,16 @@ async function loadLive({ force = false } = {}) {
   } catch (e) {
     // Keep any previously loaded items; otherwise show an honest
     // unavailable notice with Refresh instead of hiding the section.
-    // liveAt is stamped so the 60s auto-refresh retries after error.
+    // liveAt is stamped so the auto-refresh retries after the TTL.
+    // With items already on screen the error changes nothing visible.
+    changed = force || wasUnloaded || !discoverState.live?.length;
     if (discoverState.live === null) discoverState.live = [];
     discoverState.liveError = e?.message || 'Live shows unavailable right now.';
     discoverState.liveAt = Date.now();
   } finally {
     liveLoading = false;
   }
-  if (['discover', 'library', 'show'].includes(route.name)) render();
+  if (changed && ['discover', 'library', 'show'].includes(route.name)) render();
 }
 // Open the show page for a live card. live_now carries no feed URL,
 // so resolve it via Robot get_podcast(feedId), cached per session.
@@ -1370,7 +1414,7 @@ function liveSectionHtml() {
       : '<p class="muted">No live shows right now.</p>');
   }
   return `${head}
-    <div class="hscroll">${live.slice(0, 20).map(liveCard).join('')}</div>
+    <div class="hscroll" data-scroll-key="live">${live.slice(0, 20).map(liveCard).join('')}</div>
     <p class="muted small">Live podcast streams, via Podcast Robot. Tap a show to open it, or ▶ to listen now.</p>`;
 }
 
@@ -1413,7 +1457,7 @@ function libraryView() {
       ? latestList.map(({ sub, ep }) => episodeRow(ep, sub, { showName: true })).join('')
       : '<p class="muted">No episode data yet. Tap “Check now” to fetch the latest episode from each subscribed feed.</p>'}
     <h2>Subscriptions (${subscriptions.length})</h2>
-    <div class="hscroll">${[...subscriptions]
+    <div class="hscroll" data-scroll-key="subscriptions">${[...subscriptions]
       .sort((a, b) => a.title.localeCompare(b.title))
       .map(showCard).join('')}</div>
     ${subscriptions.map((sub) => `
@@ -1455,7 +1499,7 @@ function discoverView() {
   html += liveSectionHtml();
   html += '<h2>Trending</h2>';
   if (trending?.length) {
-    html += `<div class="hscroll">${trending.map(showCard).join('')}</div>`;
+    html += `<div class="hscroll" data-scroll-key="trending">${trending.map(showCard).join('')}</div>`;
   } else if (trendingError) {
     html += `<p class="muted">${esc(trendingError)}</p>`;
   } else {
@@ -1464,7 +1508,7 @@ function discoverView() {
   for (const topic of settings.topics) {
     const shows = topics.get(topic);
     html += `<h2>${esc(topic)}</h2>`;
-    if (shows?.length) html += `<div class="hscroll">${shows.map(showCard).join('')}</div>`;
+    if (shows?.length) html += `<div class="hscroll" data-scroll-key="topic:${esc(topic)}">${shows.map(showCard).join('')}</div>`;
     else if (shows) html += '<p class="muted">Nothing found.</p>';
     else html += '<p class="spinner">Loading…</p>';
   }
@@ -2367,6 +2411,14 @@ function render() {
       ? episodeState.show.title
       : TITLES[route.name] || 'Podcasts';
 
+  // Preserve horizontal carousel scroll across re-renders (live /
+  // trending / topic / subscription rows), keyed by data-scroll-key,
+  // so a background refresh does not snap a swiped row back to 0.
+  const hscrollLeft = new Map();
+  viewEl.querySelectorAll('.hscroll[data-scroll-key]').forEach((el) => {
+    if (el.scrollLeft) hscrollLeft.set(el.dataset.scrollKey, el.scrollLeft);
+  });
+
   // Preserve in-progress typing in search/settings across re-renders.
   const activeId = document.activeElement?.id;
   const activeValue = activeId ? document.activeElement.value : null;
@@ -2381,6 +2433,13 @@ function render() {
     : route.name === 'show' ? showView()
     : route.name === 'episode' ? episodeView()
     : '';
+
+  if (hscrollLeft.size) {
+    viewEl.querySelectorAll('.hscroll[data-scroll-key]').forEach((el) => {
+      const left = hscrollLeft.get(el.dataset.scrollKey);
+      if (left) el.scrollLeft = left;
+    });
+  }
 
   if (activeId && activeValue !== null) {
     const el = document.getElementById(activeId);
@@ -2899,9 +2958,12 @@ async function init() {
   await refreshDownloadIndex();
   render();
   loadLive();
+  // Tick every 30s; loadLive itself enforces the 5-minute TTL and
+  // the post-swipe quiet window, so ticks are cheap no-ops until a
+  // refresh is actually due.
   setInterval(() => {
     if (!document.hidden && ['discover', 'library'].includes(route.name)) loadLive();
-  }, LIVE_TTL);
+  }, 30 * 1000);
   mirrorToIdb();
   // Resolve Apple ids / missing metadata for existing subscriptions in the
   // background (throttled, cached) so the Apple episode fallback is ready

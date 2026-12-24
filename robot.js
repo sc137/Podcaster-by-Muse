@@ -438,8 +438,8 @@ export function createRobotClient({
     /**
      * Shows streaming live right now (Podcasting 2.0 liveItem), via the
      * live_now tool. Returns mapped live items with a stream URL.
-     * Live status changes fast; callers should refresh about once a
-     * minute while the list is on screen, not faster (fair-use limit).
+     * Callers should refresh every few minutes while the list is on
+     * screen, not faster (fair-use limit; the app uses 5 minutes).
      */
     async liveNow(limit = 20) {
       const data = await call('live_now', { max_results: limit });

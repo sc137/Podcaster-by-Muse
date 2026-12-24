@@ -140,3 +140,26 @@ export function isHlsStream(audioUrl, audioType) {
   const path = String(audioUrl || '').split(/[?#]/)[0].toLowerCase();
   return path.endsWith('.m3u8');
 }
+
+/**
+ * Signature of a live-items list (identity + order), used to skip
+ * re-rendering Discover when an auto-refresh returns the same shows.
+ * Only identity fields count; started-time text drifting does not
+ * force a rebuild (which would reset carousel scroll).
+ */
+export function liveItemsSignature(items) {
+  if (!Array.isArray(items)) return '';
+  return items
+    .map((item) => [item?.episodeId ?? '', item?.feedId ?? '', item?.title ?? ''].join('|'))
+    .join('\n');
+}
+
+/**
+ * True when an automatic live refresh should wait because the user
+ * interacted with a carousel recently (mid-swipe refreshes reset
+ * scroll and feel jumpy). Manual refresh bypasses this.
+ */
+export function shouldDeferLiveRefresh(lastInteractionAt, now, quietMs = 30 * 1000) {
+  if (!Number.isFinite(lastInteractionAt) || lastInteractionAt <= 0) return false;
+  return now - lastInteractionAt < quietMs;
+}

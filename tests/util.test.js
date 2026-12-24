@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb } from '../util.js';
+import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh } from '../util.js';
 
 test('formatTime / formatDuration', () => {
   assert.equal(formatTime(0), '0:00');
@@ -76,4 +76,34 @@ test('formatTrimDb labels', () => {
   assert.equal(formatTrimDb(0), '0 dB');
   assert.equal(formatTrimDb(-5), '-5 dB');
   assert.equal(formatTrimDb(99), '+6 dB');
+});
+
+test('liveItemsSignature tracks identity and order, ignores other fields', () => {
+  const a = [
+    { episodeId: 1, feedId: 10, title: 'One', published: '2026-12-24T00:00:00Z' },
+    { episodeId: 2, feedId: 20, title: 'Two' },
+  ];
+  const same = [
+    { episodeId: 1, feedId: 10, title: 'One', published: '2026-12-24T01:00:00Z' },
+    { episodeId: 2, feedId: 20, title: 'Two' },
+  ];
+  assert.equal(liveItemsSignature(a), liveItemsSignature(same));
+  assert.notEqual(liveItemsSignature(a), liveItemsSignature([...a].reverse()));
+  assert.notEqual(liveItemsSignature(a), liveItemsSignature(a.slice(1)));
+  assert.notEqual(liveItemsSignature(a),
+    liveItemsSignature([{ episodeId: 1, feedId: 10, title: 'Renamed' }, a[1]]));
+  assert.equal(liveItemsSignature([]), '');
+  assert.equal(liveItemsSignature(null), '');
+  assert.equal(liveItemsSignature(undefined), '');
+});
+
+test('shouldDeferLiveRefresh waits out the quiet window after interaction', () => {
+  const now = 1_000_000;
+  assert.equal(shouldDeferLiveRefresh(now - 5_000, now), true);
+  assert.equal(shouldDeferLiveRefresh(now - 29_999, now), true);
+  assert.equal(shouldDeferLiveRefresh(now - 30_000, now), false);
+  assert.equal(shouldDeferLiveRefresh(now - 120_000, now), false);
+  assert.equal(shouldDeferLiveRefresh(0, now), false);
+  assert.equal(shouldDeferLiveRefresh(Number.NaN, now), false);
+  assert.equal(shouldDeferLiveRefresh(now - 5_000, now, 1_000), false);
 });
