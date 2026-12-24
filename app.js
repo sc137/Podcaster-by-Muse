@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.9.8';
+const APP_VERSION = '1.10.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -903,6 +903,124 @@ let lastProgressSave = 0;
 // Manual volume slider (player sheet, hidden on iOS). Kept separate so
 // it multiplies with the per-show trim instead of overwriting it.
 let userVolume = 1;
+// Chapters for the playing episode, loaded in the background from the
+// feed-provided chaptersUrl (or reused from the episode page). When a
+// non-empty list is present, the ⏮/⏭ transport buttons navigate
+// chapters; otherwise they keep restart-episode / next-in-queue.
+const chapterCache = new Map(); // episodeKey -> normalized chapters (may be [])
+const chapterLoads = new Map(); // episodeKey -> in-flight Promise
+let currentChaptersKey = '';
+let currentChapters = [];
+
+function cacheChapters(ep, chapters) {
+  const key = episodeKey(ep);
+  const normalized = normalizeChapters(chapters);
+  if (key) chapterCache.set(key, normalized);
+  if (current && key && episodeKey(current.ep) === key && !current.ep.live) {
+    currentChaptersKey = key;
+    currentChapters = normalized;
+    updatePlayerUi();
+  }
+  return normalized;
+}
+
+function chaptersForCurrent() {
+  if (!current || current.ep.live) return [];
+  return currentChaptersKey === episodeKey(current.ep) ? currentChapters : [];
+}
+
+/**
+ * Load chapters for an episode without blocking playback. The
+ * chaptersUrl comes from the episode's own RSS item (for a private
+ * feed, that item arrived via the user's proxy); the chapters file
+ * itself is fetched directly — the private feed URL is never sent
+ * anywhere. Any failure is silent and leaves the fallback
+ * restart/queue behavior in place.
+ */
+function loadChaptersForEpisode(ep) {
+  if (!ep || ep.live) return Promise.resolve([]);
+  const key = episodeKey(ep);
+  if (!key) return Promise.resolve([]);
+  // Reuse chapters the episode page already loaded for this episode.
+  if (episodeState?.ep && episodeKey(episodeState.ep) === key && episodeState.chapters?.length) {
+    return Promise.resolve(cacheChapters(ep, episodeState.chapters));
+  }
+  if (chapterCache.has(key)) {
+    const cached = chapterCache.get(key);
+    if (current && episodeKey(current.ep) === key && !current.ep.live) {
+      currentChaptersKey = key;
+      currentChapters = cached;
+      updatePlayerUi();
+    }
+    return Promise.resolve(cached);
+  }
+  if (chapterLoads.has(key)) return chapterLoads.get(key);
+  if (current && episodeKey(current.ep) === key) {
+    currentChaptersKey = key;
+    currentChapters = [];
+  }
+  if (!ep.chaptersUrl) {
+    chapterCache.set(key, []);
+    return Promise.resolve([]);
+  }
+  const load = (async () => {
+    try {
+      const url = new URL(ep.chaptersUrl, ep.feedUrl || window.location.href);
+      if (!/^https?:$/.test(url.protocol)) throw new Error('unsupported chapters URL');
+      const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (!response.ok) throw new Error(`chapters HTTP ${response.status}`);
+      const json = await response.json();
+      return cacheChapters(ep, json?.chapters);
+    } catch {
+      return cacheChapters(ep, []);
+    } finally {
+      chapterLoads.delete(key);
+    }
+  })();
+  chapterLoads.set(key, load);
+  return load;
+}
+
+function seekToChapter(chapter) {
+  if (!current || current.ep.live || !chapter) return;
+  audio.currentTime = chapter.start;
+  toast(chapter.title || 'Start of episode');
+  updatePlayerUi();
+}
+
+/** ⏮ button: previous chapter when chapters exist, else restart. */
+function playPrevious() {
+  if (!current || current.ep.live) return;
+  const target = previousChapterTarget(chaptersForCurrent(), audio.currentTime || 0);
+  if (target) {
+    seekToChapter(target);
+  } else {
+    audio.currentTime = 0;
+    updatePlayerUi();
+  }
+}
+
+/**
+ * ⏭ button: next chapter when chapters exist; in the last chapter it
+ * advances the queue when something is queued, else says so. Without
+ * chapters it is next-in-queue, as before.
+ */
+async function playNext() {
+  if (!current || current.ep.live) return;
+  const chapters = chaptersForCurrent();
+  if (!chapters.length) {
+    await playNextInQueue();
+    return;
+  }
+  const target = nextChapterTarget(chapters, audio.currentTime || 0);
+  if (target) {
+    seekToChapter(target);
+  } else if (queue.length) {
+    await playNextInQueue();
+  } else {
+    toast('Last chapter');
+  }
+}
 
 /**
  * Sync a native range input's filled-track position for WebKit/Blink,
@@ -1117,6 +1235,10 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   const key = episodeKey(ep);
   if (current && episodeKey(current.ep) === key) {
     if (startAt !== null) { audio.currentTime = startAt; }
+    // Pick up chapters if this copy of the episode carries a
+    // chaptersUrl the playing snapshot lacked (e.g. RSS vs directory).
+    if (!current.ep.chaptersUrl && ep.chaptersUrl) current.ep.chaptersUrl = ep.chaptersUrl;
+    loadChaptersForEpisode(current.ep);
     applyVolume();
     await audio.play().catch(() => {});
     updatePlayerUi();
@@ -1124,6 +1246,9 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   }
   saveCurrentProgress();
   current = { ep: snapshotEpisode(ep), show: snapshotShow(show) };
+  currentChaptersKey = key;
+  currentChapters = chapterCache.get(key) || [];
+  loadChaptersForEpisode(current.ep);
   if (currentObjectUrl) { URL.revokeObjectURL(currentObjectUrl); currentObjectUrl = null; }
   destroyHls();
   const downloaded = ep.live ? null : await downloadGet(key);
@@ -1253,12 +1378,12 @@ function setMediaSession() {
     seekto: (d) => { if (!current.ep.live && Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; },
     // Car head units and many headsets send next/previous-track
     // (AVRCP) rather than seek. With carSkip on (default) both buttons
-    // skip within the episode; off restores next-track = next in
-    // queue. seekBy already no-ops on live streams, so in live mode
-    // with carSkip on both buttons do nothing, matching the disabled
-    // on-screen skip buttons.
-    previoustrack: () => seekBy(-settings.skipBack),
-    nexttrack: () => (settings.carSkip ? seekBy(settings.skipForward) : playNextInQueue()),
+    // skip by the configured amounts within the episode. With it off
+    // they mirror the on-screen ⏮/⏭ buttons: previous/next chapter
+    // when the episode has chapters, otherwise restart / next in
+    // queue. seekBy and the chapter actions no-op on live streams.
+    previoustrack: () => (settings.carSkip ? seekBy(-settings.skipBack) : playPrevious()),
+    nexttrack: () => (settings.carSkip ? seekBy(settings.skipForward) : playNext()),
   };
   for (const [action, handler] of Object.entries(handlers)) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* unsupported action */ }
@@ -1384,6 +1509,16 @@ function updatePlayerUi() {
     $(id).disabled = live;
     $(id).classList.toggle('dimmed', live);
   }
+  // ⏮/⏭ navigate chapters when the episode has them; otherwise they
+  // restart the episode / play the next queued episode. Labels say
+  // which behavior is active.
+  const hasChapters = chaptersForCurrent().length > 0;
+  const prevLabel = hasChapters ? 'Previous chapter' : 'Restart episode';
+  const nextLabel = hasChapters ? 'Next chapter' : 'Next in queue';
+  $('#prevBtn').setAttribute('aria-label', prevLabel);
+  $('#prevBtn').title = prevLabel;
+  $('#nextBtn').setAttribute('aria-label', nextLabel);
+  $('#nextBtn').title = nextLabel;
   $('#speedSel').disabled = live;
   $('#sheetDownloadBtn').classList.toggle('hidden', live);
   $('#sheetPlayedBtn').classList.toggle('hidden', live);
@@ -2069,16 +2204,27 @@ async function loadEpisodeNotes(ep, show) {
   if (route.name === 'episode') render();
   // Chapters + transcript, best effort, straight from the feed's links.
   const full = episodeState.ep;
+  // If this episode is playing from a copy without a chaptersUrl
+  // (directory fallback), hand the player the feed's link so its
+  // ⏮/⏭ buttons can navigate chapters too.
+  if (full?.chaptersUrl && current && episodeKey(current.ep) === episodeKey(full)
+    && !current.ep.chaptersUrl) {
+    current.ep.chaptersUrl = full.chaptersUrl;
+    loadChaptersForEpisode(current.ep);
+  }
   if (full?.chaptersUrl) {
-    fetch(full.chaptersUrl).then((r) => (r.ok ? r.json() : null)).then((json) => {
-      const chapters = json?.chapters;
-      if (Array.isArray(chapters) && chapters.length) {
-        episodeState.chapters = chapters
-          .filter((c) => Number.isFinite(c.startTime))
-          .map((c) => ({ start: c.startTime, title: c.title || formatTime(c.startTime), url: c.url || '', img: c.img || '' }));
-        if (route.name === 'episode') render();
-      }
-    }).catch(() => {});
+    fetch(full.chaptersUrl, { credentials: 'omit', referrerPolicy: 'no-referrer' })
+      .then((r) => (r.ok ? r.json() : null)).then((json) => {
+        const chapters = normalizeChapters(json?.chapters);
+        if (chapters.length) {
+          // Share with the player cache (updates ⏮/⏭ if playing).
+          cacheChapters(full, chapters);
+          if (episodeState.ep && episodeKey(episodeState.ep) === episodeKey(full)) {
+            episodeState.chapters = chapters;
+            if (route.name === 'episode') render();
+          }
+        }
+      }).catch(() => {});
   }
   if (full?.transcripts?.length) {
     const pick = full.transcripts.find((t) => /plain/.test(t.type))
@@ -2720,7 +2866,8 @@ function settingsView() {
         Car / headset buttons skip</label>
       <p class="hint">Next/previous buttons on a car or headset skip forward/back
         by your skip amounts instead of changing episode. Turn off to make
-        next-track play the next queued episode.</p>
+        them match the player's ⏮/⏭ buttons: previous/next chapter when
+        the episode has chapters, otherwise restart / next queued episode.</p>
     </div>
     <div class="field">
       <label><input type="checkbox" id="autoCheckInput" ${settings.autoCheck ? 'checked' : ''}>
@@ -3406,8 +3553,8 @@ $('#miniBack').addEventListener('click', () => seekBy(-settings.skipBack));
 $('#miniFwd').addEventListener('click', () => seekBy(settings.skipForward));
 $('#backBtn2').addEventListener('click', () => seekBy(-settings.skipBack));
 $('#fwdBtn2').addEventListener('click', () => seekBy(settings.skipForward));
-$('#nextBtn').addEventListener('click', playNextInQueue);
-$('#prevBtn').addEventListener('click', () => { if (!current?.ep.live) audio.currentTime = 0; });
+$('#nextBtn').addEventListener('click', playNext);
+$('#prevBtn').addEventListener('click', playPrevious);
 $('#miniInfo').addEventListener('click', () => {
   $('#playerSheet').classList.remove('hidden');
   renderQueue();

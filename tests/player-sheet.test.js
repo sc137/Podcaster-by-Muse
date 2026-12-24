@@ -62,3 +62,21 @@ test('trim uses the fader styling and seek keeps a slimmer larger thumb', () => 
   assert.match(css, /input\.seek-slider \{\s*--slider-track-size: 8px;\s*--slider-thumb-inline: 24px;\s*--slider-thumb-block: 30px;[^}]*block-size: 44px;/s);
   assert.match(app, /seek\.style\.setProperty\('--seek-buffered'/);
 });
+
+test('prev/next navigate chapters when present, else restart/queue', () => {
+  assert.match(html, /id="prevBtn"[^>]*aria-label="Restart episode"/);
+  assert.match(app, /function loadChaptersForEpisode\(ep\)/);
+  assert.match(app, /loadChaptersForEpisode\(current\.ep\)/);
+  assert.match(app, /previousChapterTarget\(chaptersForCurrent\(\), audio\.currentTime \|\| 0\)/);
+  assert.match(app, /nextChapterTarget\(chapters, audio\.currentTime \|\| 0\)/);
+  assert.match(app, /toast\('Last chapter'\)/);
+  assert.match(app, /hasChapters \? 'Previous chapter' : 'Restart episode'/);
+  assert.match(app, /hasChapters \? 'Next chapter' : 'Next in queue'/);
+  assert.match(app, /\$\('#nextBtn'\)\.addEventListener\('click', playNext\)/);
+  assert.match(app, /\$\('#prevBtn'\)\.addEventListener\('click', playPrevious\)/);
+  // Media Session: car-skip on keeps timed skips; off mirrors ⏮/⏭.
+  assert.match(app, /previoustrack: \(\) => \(settings\.carSkip \? seekBy\(-settings\.skipBack\) : playPrevious\(\)\)/);
+  assert.match(app, /nexttrack: \(\) => \(settings\.carSkip \? seekBy\(settings\.skipForward\) : playNext\(\)\)/);
+  // Chapters file fetched directly, never with credentials/referrer.
+  assert.match(app, /fetch\(url, \{ credentials: 'omit', referrerPolicy: 'no-referrer' \}\)/);
+});

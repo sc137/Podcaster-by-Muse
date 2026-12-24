@@ -177,6 +177,71 @@ export function refreshOutcome(total, failures) {
 }
 
 /**
+ * Normalize Podcasting 2.0 chapter entries (raw JSON chapters use
+ * startTime; the episode view stores start) into a sorted list of
+ * { start, title, url, img }. Invalid/negative starts are dropped and
+ * duplicate starts keep the first entry, so navigation never lands on
+ * two chapters at the same instant.
+ */
+export function normalizeChapters(chapters) {
+  if (!Array.isArray(chapters)) return [];
+  const seen = new Set();
+  return chapters
+    .map((chapter) => {
+      const start = Number(chapter?.startTime ?? chapter?.start);
+      if (!Number.isFinite(start) || start < 0) return null;
+      return {
+        start,
+        title: String(chapter?.title || '').trim() || formatTime(start),
+        url: String(chapter?.url || ''),
+        img: String(chapter?.img || ''),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.start - b.start)
+    .filter((chapter) => {
+      if (seen.has(chapter.start)) return false;
+      seen.add(chapter.start);
+      return true;
+    });
+}
+
+/**
+ * Previous-chapter target for a playback position. More than 3 seconds
+ * into a chapter restarts that chapter; within the first 3 seconds it
+ * goes to the previous chapter. Before/at the first chapter it returns
+ * the episode start (with the first chapter's title when that chapter
+ * starts at 0). Returns null when there are no usable chapters.
+ */
+export function previousChapterTarget(chapters, position) {
+  const list = normalizeChapters(chapters);
+  if (!list.length) return null;
+  const pos = Number.isFinite(Number(position)) ? Math.max(0, Number(position)) : 0;
+  let currentIndex = -1;
+  for (let i = 0; i < list.length; i += 1) {
+    if (list[i].start <= pos + 0.01) currentIndex = i;
+    else break;
+  }
+  if (currentIndex < 0) return { start: 0, title: '', url: '', img: '' };
+  if (pos - list[currentIndex].start > 3) return list[currentIndex];
+  if (currentIndex > 0) return list[currentIndex - 1];
+  return list[0].start === 0 ? list[0] : { start: 0, title: '', url: '', img: '' };
+}
+
+/**
+ * Next-chapter target for a playback position: the first chapter that
+ * starts after the position. Returns null in the last chapter (or when
+ * there are no usable chapters), letting callers fall through to the
+ * queue / a "Last chapter" message.
+ */
+export function nextChapterTarget(chapters, position) {
+  const list = normalizeChapters(chapters);
+  if (!list.length) return null;
+  const pos = Number.isFinite(Number(position)) ? Math.max(0, Number(position)) : 0;
+  return list.find((chapter) => chapter.start > pos + 0.01) || null;
+}
+
+/**
  * True when a feed URL looks like a private/member feed whose URL
  * itself is a credential (token in the query, userinfo, or a known
  * private-feed host). Such URLs must NEVER be sent to third-party

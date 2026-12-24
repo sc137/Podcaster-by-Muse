@@ -60,10 +60,13 @@ Made by [Sable Cantus](https://cantus.us/projects) ·
   player has a seek bar, configurable skip back/forward (15s / 30s by
   default), playback speed, a sleep timer (including end-of-episode),
   an up-next queue, resume positions, and lock-screen / media controls.
-  Car and headset next/previous buttons skip within the episode by your
-  skip amounts (Settings → Playback → "Car / headset buttons skip", on
-  by default; turn it off to make next-track play the next queued
-  episode instead).
+  When an episode has chapters, the ⏮/⏭ buttons jump between chapters
+  (previous restarts the current chapter if you are more than 3 seconds
+  into it); without chapters they restart the episode / play the next
+  queued episode. Car and headset next/previous buttons skip within the
+  episode by your skip amounts (Settings → Playback → "Car / headset
+  buttons skip", on by default; turn it off to make them match the
+  ⏮/⏭ chapter/queue behavior instead).
 - **Show pages** — artwork, subscribe/unsubscribe, play the latest episode
   without subscribing, and a funding/donate button when the show provides
   one. A per-show volume trim (−6 to +6 dB, under "Show Settings" on

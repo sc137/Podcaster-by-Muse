@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome } from '../util.js';
+import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget } from '../util.js';
 
 test('formatTime / formatDuration', () => {
   assert.equal(formatTime(0), '0:00');
@@ -115,4 +115,61 @@ test('refreshOutcome classifies success, partial, and total failure', () => {
   assert.equal(refreshOutcome(1, 1), 'error');
   assert.equal(refreshOutcome(0, 0), 'error');
   assert.equal(refreshOutcome(undefined, undefined), 'error');
+});
+
+test('normalizeChapters sorts, dedupes, and drops invalid entries', () => {
+  const chapters = normalizeChapters([
+    { startTime: 120, title: 'Second' },
+    { start: 0, title: 'Intro' },
+    { startTime: 120, title: 'Duplicate' },
+    { startTime: -5, title: 'Negative' },
+    { startTime: 'nope', title: 'Invalid' },
+    null,
+    { startTime: 60 },
+  ]);
+  assert.deepEqual(chapters.map((c) => [c.start, c.title]), [
+    [0, 'Intro'],
+    [60, '1:00'],
+    [120, 'Second'],
+  ]);
+  assert.deepEqual(normalizeChapters(null), []);
+  assert.deepEqual(normalizeChapters('nope'), []);
+});
+
+test('previousChapterTarget restarts current chapter after 3 seconds, else goes back', () => {
+  const chapters = [
+    { startTime: 300, title: 'Third' },
+    { startTime: 0, title: 'Intro' },
+    { startTime: 120, title: 'Second' },
+  ];
+  assert.equal(previousChapterTarget(chapters, 200).title, 'Second');
+  assert.equal(previousChapterTarget(chapters, 123.1).title, 'Second');
+  assert.equal(previousChapterTarget(chapters, 123).title, 'Intro');
+  assert.equal(previousChapterTarget(chapters, 120).title, 'Intro');
+  assert.equal(previousChapterTarget(chapters, 2).title, 'Intro');
+  assert.equal(previousChapterTarget(chapters, 0).start, 0);
+  assert.equal(previousChapterTarget([], 10), null);
+  assert.equal(previousChapterTarget(null, 10), null);
+});
+
+test('previousChapterTarget before a late first chapter goes to episode start', () => {
+  const chapters = [{ startTime: 60, title: 'Intro' }, { startTime: 120, title: 'Main' }];
+  assert.deepEqual(previousChapterTarget(chapters, 30), { start: 0, title: '', url: '', img: '' });
+  assert.equal(previousChapterTarget(chapters, 61).start, 0);
+  assert.equal(previousChapterTarget(chapters, 90).title, 'Intro');
+});
+
+test('nextChapterTarget finds the following chapter and stops at the last', () => {
+  const chapters = [
+    { startTime: 0, title: 'Intro' },
+    { startTime: 120, title: 'Second' },
+    { startTime: 300, title: 'Third' },
+  ];
+  assert.equal(nextChapterTarget(chapters, 0).title, 'Second');
+  assert.equal(nextChapterTarget(chapters, 119).title, 'Second');
+  assert.equal(nextChapterTarget(chapters, 120).title, 'Third');
+  assert.equal(nextChapterTarget(chapters, 300), null);
+  assert.equal(nextChapterTarget(chapters, 9999), null);
+  assert.equal(nextChapterTarget([], 0), null);
+  assert.equal(nextChapterTarget([{ startTime: 60, title: 'Intro' }], 0).title, 'Intro');
 });
