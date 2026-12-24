@@ -255,6 +255,10 @@ select { font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var
   margin: 0 0 12px; padding: 0;
   background: transparent; border: 0; border-radius: 0;
 }
+/* Settings Advanced disclosure (Podcast Index API key), below Topics */
+.settings-disclosure { padding-bottom: 4px; }
+.settings-disclosure summary { gap: 6px; }
+.settings-disclosure .actions { margin-bottom: 12px; }
 .queue { text-align: left; margin-top: 24px; }
 .queue h3 { margin: 0 0 6px; }
 

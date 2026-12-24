@@ -38,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2560,9 +2560,10 @@ function onboardingView() {
         <button class="btn big" data-action="onboard-back">Back</button>
         <button class="btn primary big" data-action="onboard-finish">Start discovering</button>
       </div>
-      <p class="hint">Optional, for later: Settings has a place for your own
-      free Podcast Index API key. It is only a backup if Podcast Robot is
-      ever unavailable — most people never need it.</p>
+      <p class="hint">Optional, for later: Settings has an Advanced
+      disclosure below Topics for your own free Podcast Index API key.
+      It is only a backup if Podcast Robot is ever unavailable — most
+      people never need it.</p>
       <div class="actions onboard-actions">
         <button class="btn big" data-action="onboard-finish-settings">Open Settings</button>
       </div>
@@ -2594,36 +2595,38 @@ function settingsView() {
       </div>
     </form>
 
-    <h2>Podcast Index</h2>
-    <p class="muted small"><strong>Optional: your own Podcast Index API key.</strong>
-      Search, trending, and episode lists already work with no key, via
-      Podcast Robot. A personal key is only a backup: if Podcast Robot is
-      unavailable, the app falls back to your key, then to the Apple
-      Podcasts directory. Free key and secret from
-      <a href="https://api.podcastindex.org/" target="_blank" rel="noopener noreferrer">api.podcastindex.org</a>
-      (create an account; the key and secret are two different values).
-      They are stored only on this device (local storage), are sent only
-      to Podcast Index, and are excluded from JSON backups.
-      Status: ${piConfigured() ? 'configured' : 'not configured (not needed)'}.</p>
-    <div class="field">
-      <label for="piApiKeyInput">Podcast Index API key</label>
-      <input type="password" id="piApiKeyInput" autocomplete="off" value="${esc(settings.piApiKey || '')}">
-    </div>
-    <div class="field">
-      <label for="piApiSecretInput">Podcast Index API secret</label>
-      <input type="password" id="piApiSecretInput" autocomplete="off" value="${esc(settings.piApiSecret || '')}">
-    </div>
-    <div class="actions">
-      <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
-      <button class="btn" data-action="clear-pi">Clear</button>
-    </div>
-
     <h2>Discover</h2>
     <div class="field">
       <label for="topicsInput">Topic rows (one per line)</label>
       <textarea id="topicsInput">${esc(settings.topics.join('\n'))}</textarea>
       <div class="actions"><button class="btn" data-action="save-topics">Save topics</button></div>
     </div>
+
+    <details class="trim-disclosure settings-disclosure" data-disclosure-key="podcast-index-key">
+      <summary>Advanced · Podcast Index API key · <span class="muted">${piConfigured() ? 'configured' : 'not set'}</span></summary>
+      <p class="muted small"><strong>Optional: your own Podcast Index API key.</strong>
+        Search, trending, and episode lists already work with no key, via
+        Podcast Robot. A personal key is only a backup: if Podcast Robot is
+        unavailable, the app falls back to your key, then to the Apple
+        Podcasts directory. Free key and secret from
+        <a href="https://api.podcastindex.org/" target="_blank" rel="noopener noreferrer">api.podcastindex.org</a>
+        (create an account; the key and secret are two different values).
+        They are stored only on this device (local storage), are sent only
+        to Podcast Index, and are excluded from JSON backups.
+        Status: ${piConfigured() ? 'configured' : 'not configured (not needed)'}.</p>
+      <div class="field">
+        <label for="piApiKeyInput">Podcast Index API key</label>
+        <input type="password" id="piApiKeyInput" autocomplete="off" value="${esc(settings.piApiKey || '')}">
+      </div>
+      <div class="field">
+        <label for="piApiSecretInput">Podcast Index API secret</label>
+        <input type="password" id="piApiSecretInput" autocomplete="off" value="${esc(settings.piApiSecret || '')}">
+      </div>
+      <div class="actions">
+        <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
+        <button class="btn" data-action="clear-pi">Clear</button>
+      </div>
+    </details>
 
     <h2>Playback</h2>
     <div class="field">
