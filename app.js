@@ -30,13 +30,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.4';
+const APP_VERSION = '1.6.5';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -88,12 +88,125 @@ const saveQueue = () => LS.set('queue', queue);
 const saveLatest = () => { LS.set('latest', latestByFeed); mirrorToIdb(); };
 const saveVolumeTrims = () => LS.set('volumeTrims', volumeTrims);
 
-function toast(msg, ms = 3600) {
+function toast(msg, ms = 3600, { error = false } = {}) {
   const el = $('#toast');
   el.textContent = msg;
+  el.classList.toggle('error', error);
+  el.setAttribute('role', error ? 'alert' : 'status');
   el.classList.remove('hidden');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+// ------------------------------------------------------- refresh feedback
+// One state machine for every refresh affordance (app-bar icon, Library
+// "Check now", Live now Refresh, show-page Refresh, Settings update
+// check) so a tap always shows something: spinning while in flight,
+// a brief check / warning / error state when it lands, then back to
+// idle. State lives here, not in the DOM, so background re-renders
+// (which rebuild #view) cannot lose it or leave a stuck spinner.
+const REFRESH_FEEDBACK_MS = 1400;
+const REFRESH_LABELS = {
+  latest: { idle: 'Check now', busy: 'Checking…', success: 'Checked', partial: 'Checked with errors', error: 'Check failed' },
+  live: { idle: 'Refresh', busy: 'Refreshing…', success: 'Refreshed', partial: 'Refreshed', error: 'Refresh failed' },
+  show: { idle: 'Refresh', busy: 'Refreshing…', success: 'Refreshed', partial: 'Refreshed', error: 'Refresh failed' },
+  update: { idle: 'Check for updates', busy: 'Checking…', success: 'Reloading…', partial: 'Reloading…', error: 'Check failed' },
+};
+const refreshFeedback = {
+  latest: { status: 'idle', timer: null, seq: 0, restoreFocus: false },
+  live: { status: 'idle', timer: null, seq: 0, restoreFocus: false },
+  show: { status: 'idle', timer: null, seq: 0, restoreFocus: false, feedUrl: '' },
+  update: { status: 'idle', timer: null, seq: 0, restoreFocus: false },
+};
+function refreshStatusFor(kind, feedUrl = '') {
+  const state = refreshFeedback[kind];
+  if (!state) return 'idle';
+  // A show refresh in flight for a different show must not mark this
+  // show's button busy/successful.
+  if (kind === 'show' && feedUrl && state.feedUrl !== feedUrl) return 'idle';
+  return state.status;
+}
+function refreshIconFor(status) {
+  if (status === 'success') return '✓';
+  if (status === 'partial' || status === 'error') return '!';
+  return '↻';
+}
+function paintRefreshButton(el, kind, status) {
+  const labels = REFRESH_LABELS[kind];
+  if (!el || !labels) return;
+  el.classList.toggle('is-busy', status === 'busy');
+  el.classList.toggle('is-success', status === 'success');
+  el.classList.toggle('is-partial', status === 'partial');
+  el.classList.toggle('is-error', status === 'error');
+  el.disabled = status !== 'idle';
+  el.setAttribute('aria-busy', status === 'busy' ? 'true' : 'false');
+  el.dataset.refreshStatus = status;
+  if (el.id === 'refreshBtn') {
+    const icon = el.querySelector('.refresh-icon');
+    if (icon) icon.textContent = refreshIconFor(status);
+    const label = status === 'busy' ? 'Checking for new episodes…'
+      : status === 'success' ? 'Checked for new episodes'
+      : status === 'partial' ? 'Checked for new episodes, some feeds failed'
+      : status === 'error' ? 'Checking for new episodes failed'
+      : 'Check for new episodes';
+    el.setAttribute('aria-label', label);
+    el.title = label;
+  } else {
+    el.innerHTML = `<span class="refresh-icon" aria-hidden="true">${refreshIconFor(status)}</span><span>${labels[status] || labels.idle}</span>`;
+  }
+}
+function syncRefreshUi() {
+  paintRefreshButton($('#refreshBtn'), 'latest', refreshStatusFor('latest'));
+  document.querySelectorAll('[data-refresh-kind]').forEach((el) => {
+    paintRefreshButton(el, el.dataset.refreshKind,
+      refreshStatusFor(el.dataset.refreshKind, el.dataset.feed || ''));
+  });
+  // The "last checked / updated" line flashes once when a refresh
+  // lands, then the class comes off with the button state.
+  const latestDone = ['success', 'partial'].includes(refreshStatusFor('latest'));
+  document.querySelectorAll('.last-checked').forEach((el) => el.classList.toggle('just-updated', latestDone));
+  const liveDone = refreshStatusFor('live') === 'success';
+  document.querySelectorAll('.live-updated').forEach((el) => el.classList.toggle('just-updated', liveDone));
+}
+function refreshButtonHtml(kind, action, { feedUrl = '', className = 'btn small refresh-btn' } = {}) {
+  const status = refreshStatusFor(kind, feedUrl);
+  const labels = REFRESH_LABELS[kind];
+  return `<button class="${className}" data-action="${action}" data-refresh-kind="${kind}"${feedUrl ? ` data-feed="${esc(feedUrl)}"` : ''}
+    ${status !== 'idle' ? 'disabled' : ''} aria-busy="${status === 'busy' ? 'true' : 'false'}">
+    <span class="refresh-icon" aria-hidden="true">${refreshIconFor(status)}</span><span>${labels[status] || labels.idle}</span></button>`;
+}
+function setRefreshState(kind, status, { feedUrl, announce = '', restoreFocus = false } = {}) {
+  const state = refreshFeedback[kind];
+  if (!state) return;
+  clearTimeout(state.timer);
+  state.timer = null;
+  state.seq += 1;
+  const seq = state.seq;
+  state.status = status;
+  if (feedUrl !== undefined) state.feedUrl = feedUrl;
+  if (status === 'busy' || restoreFocus) state.restoreFocus = restoreFocus;
+  if (announce) {
+    const live = $('#refreshStatus');
+    if (live) live.textContent = announce;
+  }
+  syncRefreshUi();
+  if (['success', 'partial', 'error'].includes(status)) {
+    state.timer = setTimeout(() => {
+      if (state.seq !== seq) return; // a newer refresh superseded this one
+      state.status = 'idle';
+      state.timer = null;
+      syncRefreshUi();
+      // Disabling the tapped button drops focus to <body>; give it
+      // back when the button re-enables, unless the user moved on.
+      if (state.restoreFocus && document.activeElement === document.body) {
+        const el = kind === 'latest'
+          ? ($('#refreshBtn')?.dataset.refreshStatus === 'idle' ? document.querySelector('[data-refresh-kind="latest"]') || $('#refreshBtn') : null)
+          : document.querySelector(`[data-refresh-kind="${kind}"]`);
+        el?.focus?.();
+      }
+      state.restoreFocus = false;
+    }, REFRESH_FEEDBACK_MS);
+  }
 }
 
 // ------------------------------------------------------------- API layer
@@ -1187,7 +1300,7 @@ function renderQueue() {
 // ------------------------------------------------------------------ views
 let route = { name: 'library' };
 const routeStack = [];
-let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0, liveError: '' };
+let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0, liveError: '', liveUpdatedAt: 0 };
 let showState = { show: null, data: null, error: '', loading: false };
 let episodeState = { ep: null, show: null, notes: null, notesError: '', chapters: null, transcript: null, loadingNotes: false };
 
@@ -1314,20 +1427,28 @@ function scheduleLiveRetry() {
     if (!document.hidden && ['discover', 'library'].includes(route.name)) loadLive();
   }, wait);
 }
-async function loadLive({ force = false } = {}) {
-  if (liveLoading) return;
+async function loadLive({ force = false, manual = false } = {}) {
+  if (liveLoading) {
+    if (manual) toast('Already refreshing live shows…');
+    return false;
+  }
   if (force && liveRetryTimer) { clearTimeout(liveRetryTimer); liveRetryTimer = null; }
-  if (!force && discoverState.live !== null && Date.now() - discoverState.liveAt < LIVE_TTL) return;
+  if (!force && discoverState.live !== null && Date.now() - discoverState.liveAt < LIVE_TTL) return false;
   // Defer automatic refresh while the user is swiping a carousel.
   // First load (live === null) and manual Refresh are never deferred.
   if (!force && discoverState.live !== null
       && shouldDeferLiveRefresh(liveLastInteractionAt, Date.now(), LIVE_QUIET_MS)) {
     scheduleLiveRetry();
-    return;
+    return false;
   }
   liveLoading = true;
+  setRefreshState('live', 'busy', {
+    announce: manual ? 'Refreshing live shows…' : '',
+    restoreFocus: manual,
+  });
   const wasUnloaded = discoverState.live === null;
   let changed = true;
+  let ok = false;
   try {
     const items = await robot.liveNow(50); // fetch extra; dedupe may drop repeats, UI shows 20
     // Same shows in the same order: stamp the check and skip the
@@ -1339,20 +1460,35 @@ async function loadLive({ force = false } = {}) {
     discoverState.live = items;
     discoverState.liveError = '';
     discoverState.liveAt = Date.now();
+    discoverState.liveUpdatedAt = discoverState.liveAt;
     registerLive(items);
+    ok = true;
+    setRefreshState('live', 'success');
+    if (manual) {
+      toast(items.length
+        ? `Live shows refreshed — ${items.length} live now.`
+        : 'Live shows refreshed — none live right now.');
+    }
   } catch (e) {
     // Keep any previously loaded items; otherwise show an honest
     // unavailable notice with Refresh instead of hiding the section.
     // liveAt is stamped so the auto-refresh retries after the TTL.
-    // With items already on screen the error changes nothing visible.
     changed = force || wasUnloaded || !discoverState.live?.length;
     if (discoverState.live === null) discoverState.live = [];
     discoverState.liveError = e?.message || 'Live shows unavailable right now.';
     discoverState.liveAt = Date.now();
+    setRefreshState('live', 'error');
+    if (manual) {
+      toast(discoverState.live.length
+        ? 'Could not refresh live shows. Showing the last loaded list.'
+        : 'Could not refresh live shows right now. Tap Refresh to try again.', 5000, { error: true });
+    }
   } finally {
     liveLoading = false;
   }
   if (changed && ['discover', 'library', 'show'].includes(route.name)) render();
+  else syncRefreshUi();
+  return ok;
 }
 // Open the show page for a live card. live_now carries no feed URL,
 // so resolve it via Robot get_podcast(feedId), cached per session.
@@ -1414,16 +1550,21 @@ function liveCard(ep) {
 function liveSectionHtml() {
   const live = discoverState.live;
   const head = `<h2>Live now${live?.length ? ' <span class="badge live-badge">● LIVE</span>' : ''}
-      <button class="btn small" data-action="refresh-live" style="float:right">Refresh</button></h2>`;
+      <span style="float:right">${refreshButtonHtml('live', 'refresh-live')}</span></h2>`;
+  const updated = discoverState.liveUpdatedAt
+    ? `<p class="muted small live-updated">Live list updated ${esc(new Date(discoverState.liveUpdatedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }))}.</p>`
+    : '';
   if (live === null) return `${head}<p class="spinner">Checking who is live…</p>`;
   if (!live.length) {
     return head + (discoverState.liveError
-      ? '<p class="muted">Live shows unavailable right now.</p>'
-      : '<p class="muted">No live shows right now.</p>');
+      ? '<p class="muted">Live shows unavailable right now. Tap Refresh to try again.</p>'
+      : '<p class="muted">No live shows right now.</p>') + updated;
   }
   return `${head}
+    ${discoverState.liveError ? '<p class="muted small">Could not refresh live shows just now; showing the last loaded list.</p>' : ''}
     <div class="hscroll" data-scroll-key="live">${live.slice(0, 20).map(liveCard).join('')}</div>
-    <p class="muted small">Live podcast streams, via Podcast Robot. Tap a show to open it, or ▶ to listen now.</p>`;
+    <p class="muted small">Live podcast streams, via Podcast Robot. Tap a show to open it, or ▶ to listen now.</p>
+    ${updated}`;
 }
 
 function libraryView() {
@@ -1459,8 +1600,8 @@ function libraryView() {
   return `
     ${continueList.length ? `<h2>Continue listening</h2>${continueList.map((p) => episodeRow(p.ep, p.show, { showName: true })).join('')}` : ''}
     <h2>Latest episodes ${newCount ? `<span class="badge">${newCount} new</span>` : ''}
-      <button class="btn small" data-action="refresh-latest" style="float:right">Check now</button></h2>
-    ${lastCheckAt ? `<p class="muted small">Last checked ${esc(new Date(lastCheckAt).toLocaleString())}. A static web app can only check while it is open.</p>` : ''}
+      <span style="float:right">${refreshButtonHtml('latest', 'refresh-latest')}</span></h2>
+    ${lastCheckAt ? `<p class="muted small last-checked">Last checked ${esc(new Date(lastCheckAt).toLocaleString())}. A static web app can only check while it is open.</p>` : ''}
     ${latestList.length
       ? latestList.map(({ sub, ep }) => episodeRow(ep, sub, { showName: true })).join('')
       : '<p class="muted">No episode data yet. Tap “Check now” to fetch the latest episode from each subscribed feed.</p>'}
@@ -1609,7 +1750,8 @@ function showView() {
     </div>
     ${liveBannerHtml(show)}
     ${show.description ? `<p>${esc(show.description)}</p>` : ''}
-    <h2>Episodes${data ? ` <span class="muted small">via ${esc(data.source)}</span>` : ''}</h2>
+    <h2>Episodes${data ? ` <span class="muted small">via ${esc(data.source)}</span>` : ''}
+      <span style="float:right">${refreshButtonHtml('show', 'refresh-show', { feedUrl: show.feedUrl })}</span></h2>
     ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
     ${error ? `<div class="notice warn"><h3>Episodes unavailable</h3><p style="margin:0">${esc(error)}</p>
       <p class="small" style="margin-bottom:0">Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.</p></div>` : ''}
@@ -1644,6 +1786,51 @@ async function openShow(feedUrl) {
     showState = { show: hint, data: null, error: e.message, loading: false };
   }
   if (route.name === 'show' && route.feedUrl === feedUrl) render();
+}
+
+// Manual show-page refresh: force a fresh episode list for this feed,
+// keeping the old list on screen if the refresh fails.
+async function refreshShow() {
+  const show = showState.show;
+  if (!show?.feedUrl) return;
+  if (refreshStatusFor('show') === 'busy') {
+    toast('Already refreshing this show…');
+    return;
+  }
+  if (showState.loading) {
+    toast('This show is still loading…');
+    return;
+  }
+  const feedUrl = show.feedUrl;
+  setRefreshState('show', 'busy', { feedUrl, announce: `Refreshing ${show.title}…`, restoreFocus: true });
+  try {
+    const data = await loadShow(show, { force: true });
+    registerShows([data.show]);
+    const idx = subscriptions.findIndex((sub) => normalizeFeedUrl(sub.feedUrl) === normalizeFeedUrl(feedUrl));
+    if (idx >= 0) {
+      subscriptions[idx] = { ...subscriptions[idx], ...snapshotShow(data.show), category: subscriptions[idx].category || '' };
+      saveSubs();
+    }
+    if (data.episodes.length) {
+      latestByFeed[feedUrl] = snapshotEpisode(data.episodes[0]);
+      saveLatest();
+    }
+    if (showState.show?.feedUrl === feedUrl) {
+      const liveItem = showState.show.liveItem;
+      showState = { show: liveItem ? { ...data.show, liveItem } : data.show, data, error: '', loading: false };
+    }
+    setRefreshState('show', 'success', { feedUrl });
+    toast(`Refreshed ${data.show.title} — ${data.episodes.length} episode${data.episodes.length === 1 ? '' : 's'} via ${data.source}.`, 5000);
+    if (data.source !== 'RSS feed') checkShowLiveItem(data.show);
+  } catch (e) {
+    if (showState.show?.feedUrl === feedUrl && !showState.data) {
+      showState = { show, data: null, error: e.message, loading: false };
+    }
+    setRefreshState('show', 'error', { feedUrl });
+    toast(`Could not refresh ${show.title}. ${showState.data ? 'Showing the last loaded episodes.' : 'Episodes are unavailable right now.'}`, 6000, { error: true });
+  }
+  if (route.name === 'show' && route.feedUrl === feedUrl) render();
+  else syncRefreshUi();
 }
 
 // --------------------------------------------------------- episode / notes
@@ -2001,46 +2188,83 @@ async function runEnrichment() {
 
 let refreshing = false;
 async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
-  if (refreshing || !subscriptions.length) return;
-  refreshing = true;
+  if (refreshing) {
+    if (manual) toast('Already checking for new episodes…');
+    return false;
+  }
+  if (!subscriptions.length) {
+    if (manual) {
+      setRefreshState('latest', 'error', { restoreFocus: true });
+      toast('No subscriptions to check yet. Add a show first.', 5000, { error: true });
+    }
+    return false;
+  }
   const targets = onlyFeed
     ? subscriptions.filter((s) => s.feedUrl === onlyFeed)
     : [...subscriptions];
+  if (!targets.length) return false;
+  refreshing = true;
+  setRefreshState('latest', 'busy', {
+    announce: manual ? 'Checking for new episodes…' : '',
+    restoreFocus: manual,
+  });
   let newCount = 0;
   let failures = 0;
-  // Small concurrency pool for RSS; Podcast Robot calls are throttled inside.
-  const pool = [...targets];
-  const worker = async () => {
-    while (pool.length) {
-      const sub = pool.shift();
-      try {
-        const data = await loadShow(sub, { force: true });
-        const latest = data.episodes[0];
-        if (latest) {
-          const previous = latestByFeed[sub.feedUrl];
-          if (!previous || episodeKey(previous) !== episodeKey(latest)) {
-            if (previous) newCount += 1;
-            latestByFeed[sub.feedUrl] = snapshotEpisode(latest);
+  let unexpected = null;
+  try {
+    // Small concurrency pool for RSS; Podcast Robot calls are throttled inside.
+    const pool = [...targets];
+    const worker = async () => {
+      while (pool.length) {
+        const sub = pool.shift();
+        try {
+          const data = await loadShow(sub, { force: true });
+          const latest = data.episodes[0];
+          if (latest) {
+            const previous = latestByFeed[sub.feedUrl];
+            if (!previous || episodeKey(previous) !== episodeKey(latest)) {
+              if (previous) newCount += 1;
+              latestByFeed[sub.feedUrl] = snapshotEpisode(latest);
+            }
           }
+        } catch {
+          failures += 1;
         }
-      } catch {
-        failures += 1;
       }
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  lastCheckAt = new Date().toISOString();
-  LS.set('lastCheckAt', lastCheckAt);
-  saveLatest();
-  refreshing = false;
-  if (manual) {
-    toast(failures
-      ? `Checked ${targets.length} shows. ${newCount} new episode${newCount === 1 ? '' : 's'}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.`
-      : `Checked ${targets.length} shows. ${newCount} new episode${newCount === 1 ? '' : 's'}.`, 5000);
-  } else if (newCount) {
-    toast(`${newCount} new episode${newCount === 1 ? '' : 's'} since last check.`);
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    lastCheckAt = new Date().toISOString();
+    LS.set('lastCheckAt', lastCheckAt);
+    saveLatest();
+  } catch (e) {
+    unexpected = e;
+  } finally {
+    refreshing = false;
   }
-  render();
+  const outcome = unexpected ? 'error' : refreshOutcome(targets.length, failures);
+  setRefreshState('latest', outcome);
+  const newText = `${newCount} new episode${newCount === 1 ? '' : 's'}`;
+  if (manual) {
+    if (outcome === 'error') {
+      toast(targets.length === 1
+        ? 'Could not check that show. Its feed could not be read from the browser.'
+        : `Could not check ${targets.length} shows. No feeds could be read from the browser.`,
+      6000, { error: true });
+    } else if (outcome === 'partial') {
+      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.`, 6000, { error: true });
+    } else {
+      toast(`Checked ${targets.length} show${targets.length === 1 ? '' : 's'}. ${newText}.`, 5000);
+    }
+  } else if (newCount) {
+    toast(failures
+      ? `${newText} since last check; ${failures} feed${failures === 1 ? '' : 's'} could not be read.`
+      : `${newText} since last check.`);
+  }
+  // Background checks still move the app-bar / Check now button through
+  // busy -> result, but never rebuild onboarding out from under the user.
+  if (route.name !== 'onboarding') render();
+  else syncRefreshUi();
+  return outcome !== 'error';
 }
 
 // -------------------------------------------------------------- OPML / data
@@ -2396,7 +2620,7 @@ function settingsView() {
          </div>`}
     <p class="hint">${esc(FEATURED_SHOW.title)} is Sable's podcast. Subscribing adds it to your Library.</p>
     <div class="actions">
-      <button class="btn" data-action="check-update">Check for updates</button>
+      ${refreshButtonHtml('update', 'check-update', { className: 'btn refresh-btn' })}
       <button class="btn" data-action="run-setup">Run setup again</button>
     </div>
     <p class="hint">Run setup again reopens the welcome setup (your current topics are prefilled).</p>
@@ -2472,6 +2696,7 @@ function render() {
     }
   }
   updatePlayerUi();
+  syncRefreshUi();
 }
 
 // ----------------------------------------------------------------- actions
@@ -2510,7 +2735,7 @@ async function handleAction(action, el) {
       break;
     }
     case 'open-live-show': await openLiveShow(key); break;
-    case 'refresh-live': loadLive({ force: true }); break;
+    case 'refresh-live': loadLive({ force: true, manual: true }); break;
     case 'play-latest': {
       const eps = showState.data?.episodes;
       if (eps?.length) await playEpisode(eps[0], showState.data.show);
@@ -2567,6 +2792,7 @@ async function handleAction(action, el) {
       break;
     }
     case 'refresh-latest': refreshLatest({ manual: true }); break;
+    case 'refresh-show': refreshShow(); break;
     case 'import-opml': $('#opmlFile').click(); break;
     case 'export-opml': exportOpml(); break;
     case 'export-backup': exportBackup(); break;
@@ -2589,7 +2815,13 @@ async function handleAction(action, el) {
       break;
     }
     case 'check-update': {
+      if (refreshStatusFor('update') === 'busy') {
+        toast('Already checking for updates…');
+        break;
+      }
+      setRefreshState('update', 'busy', { announce: 'Checking for updates…', restoreFocus: true });
       toast('Checking for updates…');
+      let failed = false;
       try {
         if ('serviceWorker' in navigator) {
           const registration = await navigator.serviceWorker.getRegistration();
@@ -2602,8 +2834,16 @@ async function handleAction(action, el) {
           const keys = await caches.keys();
           await Promise.all(keys.filter((k) => k.startsWith('podcast-player-shell')).map((k) => caches.delete(k)));
         }
-      } catch { /* reload anyway */ }
-      location.reload();
+      } catch { failed = true; }
+      if (failed) {
+        setRefreshState('update', 'error');
+        toast('Update check hit a problem; reloading anyway to fetch a fresh copy…', 5000, { error: true });
+        // Let the error state be seen before the reload wipes it.
+        setTimeout(() => location.reload(), REFRESH_FEEDBACK_MS);
+      } else {
+        setRefreshState('update', 'success');
+        location.reload();
+      }
       break;
     }
     case 'run-setup': startOnboarding(); break;
@@ -2742,7 +2982,7 @@ async function handleAction(action, el) {
         piApiKey: '', piApiSecret: '', onboarded: false,
       };
       applyVolume();
-      discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0 };
+      discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0, liveError: '', liveUpdatedAt: 0 };
       episodeCache.clear();
       mirrorToIdb();
       toast('All local data erased.');

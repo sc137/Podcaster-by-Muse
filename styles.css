@@ -47,7 +47,7 @@ main h2:first-child { margin-top: 4px; }
 .iconbtn {
   border: 0; background: transparent; color: var(--text);
   font-size: 1.2rem; line-height: 1; padding: 8px; border-radius: 10px; cursor: pointer;
-  min-width: 40px; min-height: 40px;
+  min-width: 44px; min-height: 44px;
 }
 .iconbtn:active { background: var(--surface-2); }
 .iconbtn.big { font-size: 1.5rem; }
@@ -323,3 +323,39 @@ body.onboarding-active { padding-bottom: env(safe-area-inset-bottom); }
 body.live-playing .mini-progress > span { background: var(--accent); }
 .dimmed { opacity: 0.35; }
 .iconbtn[disabled], .skipbtn[disabled] { cursor: default; }
+
+/* Refresh feedback: every refresh button spins while in flight, then
+   shows a brief check (success) or ! (partial/error) before reverting.
+   State is driven from app.js refreshFeedback, so re-renders keep it. */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.refresh-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 44px;
+}
+.btn.small.refresh-btn { padding: 8px 14px; }
+.refresh-icon { display: inline-block; line-height: 1; font-weight: 700; }
+.refresh-btn.is-busy .refresh-icon { animation: refresh-spin 0.8s linear infinite; }
+.refresh-btn.is-success { color: var(--ok); border-color: var(--ok); }
+.refresh-btn.is-partial, .refresh-btn.is-error {
+  color: var(--accent); border-color: var(--accent); background: var(--accent-soft);
+}
+.refresh-btn[disabled] { opacity: 0.8; cursor: default; }
+#refreshBtn.is-success { color: var(--ok); }
+#refreshBtn.is-partial, #refreshBtn.is-error { color: var(--accent); background: var(--accent-soft); }
+@keyframes refresh-spin { to { transform: rotate(360deg); } }
+.last-checked, .live-updated { border-radius: 6px; padding: 2px 6px; margin-left: -6px; }
+.last-checked.just-updated, .live-updated.just-updated {
+  animation: refresh-flash 1.4s ease-out;
+}
+@keyframes refresh-flash {
+  from { background: var(--accent-soft); }
+  to { background: transparent; }
+}
+.toast.error { background: #7a0013; }
+@media (prefers-reduced-motion: reduce) {
+  .refresh-btn.is-busy .refresh-icon { animation: none; }
+  .last-checked.just-updated, .live-updated.just-updated { animation: none; }
+}

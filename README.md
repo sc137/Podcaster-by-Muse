@@ -82,6 +82,9 @@ regular app (see [Quick start](#quick-start)).
   pasting its RSS feed URL, and a JSON backup of your local data.
 - **New-episode checks** — the app checks for new episodes when it opens,
   returns to the foreground, or reconnects, plus a manual refresh button.
+  Refresh buttons spin while a check is running and briefly show a
+  check mark (or a warning if some feeds could not be read) when it
+  finishes, with a message saying what was found.
   On Chromium browsers (Chrome/Edge) with the app installed, it can also
   check in the background roughly every 12 hours. iOS and Firefox don't
   offer background checks for web apps, so there the check happens when

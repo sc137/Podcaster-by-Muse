@@ -21,7 +21,7 @@
   <button id="backBtn" class="iconbtn hidden" aria-label="Back">&#8592;</button>
   <h1 id="appTitle">Podcasts</h1>
   <span class="spacer"></span>
-  <button id="refreshBtn" class="iconbtn" aria-label="Check for new episodes" title="Check for new episodes">&#8635;</button>
+  <button id="refreshBtn" class="iconbtn refresh-btn" aria-label="Check for new episodes" title="Check for new episodes" aria-busy="false"><span class="refresh-icon" aria-hidden="true">&#8635;</span></button>
 </header>
 
 <main id="view" aria-live="polite"></main>
@@ -117,6 +117,7 @@
 </section>
 
 <div id="toast" class="toast hidden" role="status"></div>
+<p id="refreshStatus" class="sr-only" aria-live="polite"></p>
 <input id="opmlFile" type="file" accept=".opml,.xml,text/x-opml,application/xml,text/xml" class="hidden">
 <input id="backupFile" type="file" accept=".json,application/json" class="hidden">
 <audio id="audio" preload="metadata"></audio>

@@ -163,3 +163,15 @@ export function shouldDeferLiveRefresh(lastInteractionAt, now, quietMs = 30 * 10
   if (!Number.isFinite(lastInteractionAt) || lastInteractionAt <= 0) return false;
   return now - lastInteractionAt < quietMs;
 }
+
+/**
+ * Outcome of a multi-feed refresh from real counts: every feed failed
+ * is an error, some failed is partial, none failed is success. A
+ * refresh with no targets is an error (nothing was checked).
+ */
+export function refreshOutcome(total, failures) {
+  const t = Number(total) || 0;
+  const f = Number(failures) || 0;
+  if (t <= 0 || f >= t) return 'error';
+  return f > 0 ? 'partial' : 'success';
+}

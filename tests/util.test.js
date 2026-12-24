@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh } from '../util.js';
+import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome } from '../util.js';
 
 test('formatTime / formatDuration', () => {
   assert.equal(formatTime(0), '0:00');
@@ -106,4 +106,13 @@ test('shouldDeferLiveRefresh waits out the quiet window after interaction', () =
   assert.equal(shouldDeferLiveRefresh(0, now), false);
   assert.equal(shouldDeferLiveRefresh(Number.NaN, now), false);
   assert.equal(shouldDeferLiveRefresh(now - 5_000, now, 1_000), false);
+});
+
+test('refreshOutcome classifies success, partial, and total failure', () => {
+  assert.equal(refreshOutcome(4, 0), 'success');
+  assert.equal(refreshOutcome(4, 1), 'partial');
+  assert.equal(refreshOutcome(4, 4), 'error');
+  assert.equal(refreshOutcome(1, 1), 'error');
+  assert.equal(refreshOutcome(0, 0), 'error');
+  assert.equal(refreshOutcome(undefined, undefined), 'error');
 });
