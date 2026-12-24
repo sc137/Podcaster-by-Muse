@@ -45,11 +45,11 @@ everyone.
 
 | Live now | Discover | Library |
 | --- | --- | --- |
-| ![Live now](docs/screenshots/live.png) | ![Discover](docs/screenshots/discover.png) | ![Library](docs/screenshots/library.png) |
+| ![Live now](docs/screenshots/live.png?v=2) | ![Discover](docs/screenshots/discover.png?v=2) | ![Library](docs/screenshots/library.png?v=2) |
 
 | First-run setup | Player |
 | --- | --- |
-| ![First-run setup](docs/screenshots/onboarding.png) | ![Player](docs/screenshots/player.png) |
+| ![First-run setup](docs/screenshots/onboarding.png?v=2) | ![Player](docs/screenshots/player.png?v=2) |
 
 ## Features
 
