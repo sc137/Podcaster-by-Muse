@@ -210,12 +210,13 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 }
 .playbtn.huge { width: 88px; height: 88px; font-size: 2.1rem; }
 .mini .playbtn { width: 54px; height: 54px; font-size: 1.3rem; }
-/* Wide pill skip buttons: grow toward 84px where space allows, shrink
-   safely on narrow phones so the transport row never overflows. */
+/* Wide pill skip buttons inside the symmetric transport grid below:
+   fill their equal 1fr columns up to 104px, shrink safely on narrow
+   phones so the row never overflows. */
 .skipbtn {
   border: 1px solid var(--border); background: var(--surface); cursor: pointer; color: var(--text);
   font-size: 1.15rem; font-weight: 700; padding: 10px 8px; border-radius: 999px;
-  flex: 1 1 84px; min-width: 64px; max-width: 104px; min-height: 56px;
+  width: 100%; min-width: 0; max-width: 104px; min-height: 56px;
 }
 .skipbtn:active { background: var(--surface-2); }
 
@@ -232,8 +233,18 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 .seekwrap { margin: 18px 0 4px; }
 .seekwrap input[type="range"] { width: 100%; accent-color: var(--accent); height: 44px; }
 .seek-times { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.92rem; font-variant-numeric: tabular-nums; }
-.controls { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 12px 0; }
-.controls .iconbtn.big { flex: none; font-size: 1.7rem; }
+/* Symmetric grid so the play button is exactly centered at any width:
+   equal 44px prev/next columns and equal 1fr skip columns mirror each
+   other around the auto center column. (Flex centering drifted right
+   in Safari because prev/next glyphs have different intrinsic widths.) */
+.controls {
+  display: grid; grid-template-columns: 44px 1fr auto 1fr 44px;
+  align-items: center; gap: 8px; margin: 12px 0;
+}
+.controls .iconbtn.big { font-size: 1.7rem; width: 44px; height: 44px; padding: 0; justify-self: center; }
+.controls #backBtn2 { justify-self: end; }
+.controls #fwdBtn2 { justify-self: start; }
+.controls .playbtn.huge { justify-self: center; }
 .player-options { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; margin-top: 14px; }
 .player-options label { display: flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--muted); font-weight: 600; }
 .player-options input[type="range"] { accent-color: var(--accent); height: 44px; }

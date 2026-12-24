@@ -22,6 +22,13 @@ test('show-page disclosure uses the same Show settings label', () => {
 
 test('transport controls are larger and wider', () => {
   assert.match(css, /\.playbtn\.huge \{ width: 88px; height: 88px;/);
-  assert.match(css, /\.skipbtn \{[^}]*flex: 1 1 84px;[^}]*min-height: 56px;/s);
+  assert.match(css, /\.skipbtn \{[^}]*max-width: 104px;[^}]*min-height: 56px;/s);
   assert.match(css, /\.mini \.playbtn \{ width: 54px; height: 54px;/);
+});
+
+test('transport row is a symmetric grid so play stays centered', () => {
+  assert.match(css, /\.controls \{\s*display: grid; grid-template-columns: 44px 1fr auto 1fr 44px;/);
+  assert.match(css, /\.controls #backBtn2 \{ justify-self: end; \}/);
+  assert.match(css, /\.controls #fwdBtn2 \{ justify-self: start; \}/);
+  assert.match(css, /\.controls \.iconbtn\.big \{[^}]*width: 44px; height: 44px;/s);
 });
