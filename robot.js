@@ -169,6 +169,47 @@ export function mapRobotLiveItem(raw) {
 }
 
 /**
+ * Dedupe mapped live items, keeping the first occurrence and order.
+ * Verified live 2026-12-24: live_now repeats a show with distinct
+ * episodeId/guid per entry but the same feedId, title and stream URL
+ * (e.g. one test feed appeared 4x). An item is a duplicate when ANY
+ * identity key repeats: episodeId, guid, feedId, normalized
+ * title+feedTitle, or audioUrl. A show live once appears once.
+ */
+/**
+ * Narrow automated-test-stream filter. Patterns from live_now probed
+ * 2026-12-24: feed "Testing the Podhome App" repeatedly streaming
+ * "Automatic test: live garden show" from a prerecorded-test URL.
+ * Deliberately NOT a broad "test" match: legit shows/episodes about
+ * testing are kept.
+ */
+export function isAutomatedTestStream(item) {
+  if (!item) return false;
+  return /^\s*automatic test\b/i.test(item.title || '')
+    || /^testing the podhome\b/i.test((item.feedTitle || '').trim())
+    || /linux-prerecorded-test/i.test(item.audioUrl || '');
+}
+
+export function dedupeLiveItems(items) {
+  const seen = new Set();
+  const out = [];
+  const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  for (const item of items || []) {
+    if (!item) continue;
+    const keys = [];
+    if (item.episodeId != null && item.episodeId !== '') keys.push(`ep:${item.episodeId}`);
+    if (item.guid) keys.push(`guid:${item.guid}`);
+    if (item.feedId != null && item.feedId !== '') keys.push(`feed:${item.feedId}`);
+    if (norm(item.title) && norm(item.feedTitle)) keys.push(`title:${norm(item.title)}|${norm(item.feedTitle)}`);
+    if (item.audioUrl) keys.push(`audio:${item.audioUrl}`);
+    if (keys.some((k) => seen.has(k))) continue;
+    for (const k of keys) seen.add(k);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
  * Parse an MCP streamable-HTTP response body. Handles plain JSON and
  * SSE framing (`data: {...}` lines); returns the last JSON-RPC message
  * carrying a result or error. Throws on unparseable bodies.
@@ -402,7 +443,9 @@ export function createRobotClient({
      */
     async liveNow(limit = 20) {
       const data = await call('live_now', { max_results: limit });
-      return (data.live || []).map(mapRobotLiveItem).filter(Boolean);
+      const mapped = (data.live || []).map(mapRobotLiveItem).filter(Boolean)
+        .filter((item) => !isAutomatedTestStream(item));
+      return dedupeLiveItems(mapped);
     },
 
     /** Recently published episodes across the index. */

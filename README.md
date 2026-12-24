@@ -38,7 +38,9 @@ regular app (see [Quick start](#quick-start)).
   cyber security, macOS, and TWiT by default; editable in Settings).
 - **Live shows** — a "Live now" row in Discover lists podcast streams
   that are on the air right now (Podcasting 2.0 live items, via Podcast
-  Robot); tap to listen in the regular player. Subscribed shows that are
+  Robot); tap a show to open its page, or the play button to listen in
+  the regular player. Duplicate entries and automated test streams are
+  filtered out. Subscribed shows that are
   live get a LIVE badge in your Library and a listen-live button on
   their show page. Both MP3 streams and HLS streams play (HLS uses your
   browser's built-in support on Safari/iOS, and a bundled copy of

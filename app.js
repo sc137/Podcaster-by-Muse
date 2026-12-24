@@ -36,7 +36,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.6.2';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -1257,6 +1257,8 @@ function registerShows(shows) {
 // live: true; the show snapshot is built from feedTitle/feedId/image
 // because live_now does not carry a feed URL.
 const liveRegistry = new Map(); // episodeKey -> {ep, show}
+const liveFeedUrlCache = new Map(); // feedId (string) -> feedUrl, session only
+const liveOpening = new Set(); // episodeKeys currently resolving a show page
 function registerLive(items) {
   for (const ep of items) {
     liveRegistry.set(episodeKey(ep), {
@@ -1283,7 +1285,7 @@ async function loadLive({ force = false } = {}) {
   if (!force && discoverState.live !== null && Date.now() - discoverState.liveAt < LIVE_TTL) return;
   liveLoading = true;
   try {
-    const items = await robot.liveNow(20);
+    const items = await robot.liveNow(50); // fetch extra; dedupe may drop repeats, UI shows 20
     discoverState.live = items;
     discoverState.liveError = '';
     discoverState.liveAt = Date.now();
@@ -1300,6 +1302,38 @@ async function loadLive({ force = false } = {}) {
   }
   if (['discover', 'library', 'show'].includes(route.name)) render();
 }
+// Open the show page for a live card. live_now carries no feed URL,
+// so resolve it via Robot get_podcast(feedId), cached per session.
+// The show page's listen-live banner matches by feedId, so playback
+// stays one tap away there. Failure: toast and stay in Discover.
+async function openLiveShow(key) {
+  const entry = liveRegistry.get(key);
+  if (!entry || liveOpening.has(key)) return;
+  const ep = entry.ep;
+  if (ep.feedUrl) { openShow(ep.feedUrl); return; }
+  if (ep.feedId == null || ep.feedId === '') {
+    toast('That live show cannot be opened. Tap ▶ to listen.');
+    return;
+  }
+  const cacheKey = String(ep.feedId);
+  const cached = liveFeedUrlCache.get(cacheKey);
+  if (cached) { openShow(cached); return; }
+  liveOpening.add(key);
+  render();
+  try {
+    const show = await robot.podcast(ep.feedId);
+    if (!show?.feedUrl) throw new Error('No feed URL for live show.');
+    liveFeedUrlCache.set(cacheKey, show.feedUrl);
+    registerShows([show]);
+    entry.show = { ...entry.show, ...show };
+    openShow(show.feedUrl);
+  } catch {
+    toast('Could not open that show right now. Tap ▶ to listen live.');
+  } finally {
+    liveOpening.delete(key);
+    if (route.name === 'discover') render();
+  }
+}
 function liveCard(ep) {
   const key = episodeKey(ep);
   const isCurrent = current && episodeKey(current.ep) === key;
@@ -1308,17 +1342,22 @@ function liveCard(ep) {
   const startedText = started
     ? `started ${new Date(started).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
     : '';
+  const opening = liveOpening.has(key);
   return `
-  <button class="showcard livecard" data-action="play-live" data-key="${esc(key)}"
-    aria-label="${isPlaying ? 'Pause' : 'Play'} live show ${esc(ep.title)} from ${esc(ep.feedTitle || '')}">
-    <span class="liveart">
-      <img src="${esc(ep.image || 'icon.svg')}" alt="" loading="lazy">
-      <span class="badge live-badge">● LIVE</span>
-      <span class="liveplay" aria-hidden="true">${isPlaying ? '❚❚' : '▶'}</span>
-    </span>
-    <span class="title">${esc(ep.title)}</span>
-    <span class="sub">${esc(ep.feedTitle || '')}${startedText ? ` · ${esc(startedText)}` : ''}</span>
-  </button>`;
+  <div class="showcard livecard">
+    <button class="live-open" data-action="open-live-show" data-key="${esc(key)}"
+      ${opening ? 'disabled aria-busy="true"' : ''}
+      aria-label="Open ${esc(ep.feedTitle || ep.title)}">
+      <span class="liveart">
+        <img src="${esc(ep.image || 'icon.svg')}" alt="" loading="lazy">
+        <span class="badge live-badge">● LIVE</span>
+      </span>
+      <span class="title">${esc(ep.title)}</span>
+      <span class="sub">${opening ? 'Opening…' : `${esc(ep.feedTitle || '')}${startedText ? ` · ${esc(startedText)}` : ''}`}</span>
+    </button>
+    <button class="liveplay" data-action="play-live" data-key="${esc(key)}"
+      aria-label="${isPlaying ? 'Pause' : 'Play'} live ${esc(ep.title)}">${isPlaying ? '❚❚' : '▶'}</button>
+  </div>`;
 }
 function liveSectionHtml() {
   const live = discoverState.live;
@@ -1332,7 +1371,7 @@ function liveSectionHtml() {
   }
   return `${head}
     <div class="hscroll">${live.slice(0, 20).map(liveCard).join('')}</div>
-    <p class="muted small">Live podcast streams, via Podcast Robot. Tap to listen now.</p>`;
+    <p class="muted small">Live podcast streams, via Podcast Robot. Tap a show to open it, or ▶ to listen now.</p>`;
 }
 
 function libraryView() {
@@ -2389,6 +2428,7 @@ async function handleAction(action, el) {
       render();
       break;
     }
+    case 'open-live-show': await openLiveShow(key); break;
     case 'refresh-live': loadLive({ force: true }); break;
     case 'play-latest': {
       const eps = showState.data?.episodes;

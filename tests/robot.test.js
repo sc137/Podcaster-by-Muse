@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  mapRobotFeed, mapRobotEpisode, mapRobotLiveItem, parseMcpBody, unwrapToolResult,
+  mapRobotFeed, mapRobotEpisode, mapRobotLiveItem, dedupeLiveItems,
+  isAutomatedTestStream, parseMcpBody, unwrapToolResult,
   createRobotClient, ROBOT_ENDPOINT,
 } from '../robot.js';
 
@@ -322,4 +323,37 @@ test('client liveNow calls live_now with max_results and maps items', async () =
   assert.equal(items.length, 2);
   assert.equal(items[0].audioType, 'application/x-mpegURL');
   assert.equal(items[1].audioType, 'audio/mpeg');
+});
+
+test('dedupeLiveItems collapses repeats, keeps first and order', () => {
+  const base = { episodeId: 1, guid: 'g1', feedId: 10, title: 'Show A Live', feedTitle: 'Show A', audioUrl: 'https://x/a.mp3' };
+  const items = [
+    base,
+    { ...base }, // exact dupe
+    { ...base, episodeId: 2, guid: 'g2' }, // same feedId/title/audio (probed pattern)
+    { episodeId: 3, guid: 'g3', feedId: 11, title: 'Show A Live', feedTitle: 'Show A', audioUrl: 'https://x/other.mp3' }, // same title+feed, different feedId
+    { episodeId: 4, guid: 'g4', feedId: 12, title: 'Different', feedTitle: 'Show B', audioUrl: 'https://x/a.mp3' }, // same stream URL
+    { episodeId: 5, guid: 'g5', feedId: 13, title: 'Show C Live', feedTitle: 'Show C', audioUrl: 'https://x/c.mp3' },
+    { episodeId: 6, guid: 'g6', feedId: 14, title: '  show c   live ', feedTitle: 'SHOW C', audioUrl: 'https://x/c2.mp3' }, // normalized title+feed
+  ];
+  const out = dedupeLiveItems(items);
+  assert.deepEqual(out.map((i) => i.episodeId), [1, 5]);
+  assert.deepEqual(dedupeLiveItems([]), []);
+  assert.deepEqual(dedupeLiveItems(null), []);
+});
+
+test('isAutomatedTestStream filters narrow test patterns only', () => {
+  // Probed 2026-12-24 automated test stream.
+  assert.equal(isAutomatedTestStream({
+    title: 'Automatic test: live garden show',
+    feedTitle: 'Testing the Podhome App',
+    audioUrl: 'http://stream.podhome.fm/linux-prerecorded-test',
+  }), true);
+  assert.equal(isAutomatedTestStream({ title: 'Automatic test: anything', feedTitle: 'Other', audioUrl: 'https://x/s' }), true);
+  assert.equal(isAutomatedTestStream({ title: 'Hello', feedTitle: 'Testing the Podhome App', audioUrl: 'https://x/s' }), true);
+  // Legit shows/episodes mentioning testing are kept.
+  assert.equal(isAutomatedTestStream({ title: 'Testing the new iPhone camera', feedTitle: 'Tech Show', audioUrl: 'https://x/s' }), false);
+  assert.equal(isAutomatedTestStream({ title: 'The Test Kitchen Live', feedTitle: 'Cooking', audioUrl: 'https://x/s' }), false);
+  assert.equal(isAutomatedTestStream({ title: 'Latest test results', feedTitle: 'Science Weekly', audioUrl: 'https://x/s' }), false);
+  assert.equal(isAutomatedTestStream(null), false);
 });
