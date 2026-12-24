@@ -231,7 +231,6 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 .sheet-body > img { width: min(72vw, 300px); height: auto; aspect-ratio: 1; border-radius: 18px; object-fit: cover; background: var(--surface-2); margin-top: 12px; }
 .sheet-body h2 { font-size: 1.3rem; margin: 16px 0 4px; line-height: 1.3; }
 .seekwrap { margin: 18px 0 4px; }
-.seekwrap input[type="range"] { width: 100%; accent-color: var(--accent); height: 44px; }
 .seek-times { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.92rem; font-variant-numeric: tabular-nums; }
 /* Symmetric grid so the play button is exactly centered at any width:
    equal 44px prev/next columns and equal 1fr skip columns mirror each
@@ -247,26 +246,191 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 .controls .playbtn.huge { justify-self: center; }
 .player-options { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; margin-top: 14px; }
 .player-options label { display: flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--muted); font-weight: 600; }
-.player-options input[type="range"] { accent-color: var(--accent); height: 44px; }
+/* Master volume gets its own full-width row under Speed/Sleep so the
+   fader is as wide as the sheet allows (350px on a 390px phone). */
+.volume-control {
+  flex: 1 0 100%; width: 100%; max-width: 520px; text-align: left;
+}
+.volume-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; margin: 0 2px;
+}
+.player-options .volume-head label { display: block; }
+.volume-head output {
+  color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums;
+}
+
+/* Native range inputs with a large fader-cap thumb (Modern Web
+   Guidance slider pattern): appearance reset, WebKit and Firefox
+   pseudo-elements in separate blocks, JS-synced --slider-progress
+   fill for WebKit, ::-moz-range-progress for Firefox. The input box
+   is the generous interaction area; the visible track is thinner. */
+input.fader-slider, input.seek-slider {
+  --slider-progress: 0%;
+  --slider-track-size: 10px;
+  --slider-thumb-inline: 30px;
+  --slider-thumb-block: 38px;
+  --slider-track-color: #8a94a6;
+  --slider-fill-color: var(--accent);
+  --slider-direction: to right;
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  block-size: 48px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+input.fader-slider:dir(rtl), input.seek-slider:dir(rtl) {
+  --slider-direction: to left;
+}
+input.trim-slider {
+  --slider-thumb-inline: 28px;
+  --slider-thumb-block: 36px;
+}
+input.seek-slider {
+  --slider-track-size: 8px;
+  --slider-thumb-inline: 24px;
+  --slider-thumb-block: 30px;
+  --seek-played: 0%;
+  --seek-buffered: 0%;
+  block-size: 44px;
+}
+input.fader-slider:focus-visible, input.seek-slider:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+input.fader-slider:disabled, input.seek-slider:disabled {
+  opacity: 0.45; cursor: default;
+}
+
+/* WebKit/Blink track + thumb. */
+input.fader-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+input.seek-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) 0 var(--seek-played),
+    #c9ced8 var(--seek-played) var(--seek-buffered),
+    var(--slider-track-color) var(--seek-buffered) 100%
+  );
+}
+input.fader-slider::-webkit-slider-thumb,
+input.seek-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-inline);
+  block-size: var(--slider-thumb-block);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-block)) / 2);
+  border: 2px solid var(--accent);
+  border-radius: 9px;
+  background:
+    linear-gradient(to bottom,
+      transparent 0 calc(50% - 1px),
+      var(--accent) calc(50% - 1px) calc(50% + 1px),
+      transparent calc(50% + 1px)),
+    repeating-linear-gradient(to bottom, #d7dce5 0 2px, #ffffff 2px 7px);
+  box-shadow: 0 2px 7px rgba(20, 24, 31, 0.28);
+  cursor: grab;
+}
+input.fader-slider:active::-webkit-slider-thumb,
+input.seek-slider:active::-webkit-slider-thumb {
+  box-shadow: 0 1px 4px rgba(20, 24, 31, 0.35);
+  cursor: grabbing;
+}
+
+/* Firefox track, progress, and thumb (separate blocks: a combined
+   vendor selector list would be dropped by other engines). */
+input.fader-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: var(--slider-track-color);
+}
+input.seek-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) 0 var(--seek-played),
+    #c9ced8 var(--seek-played) var(--seek-buffered),
+    var(--slider-track-color) var(--seek-buffered) 100%
+  );
+}
+input.fader-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: var(--slider-fill-color);
+}
+input.seek-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: transparent;
+}
+input.fader-slider::-moz-range-thumb,
+input.seek-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-inline);
+  block-size: var(--slider-thumb-block);
+  border: 2px solid var(--accent);
+  border-radius: 9px;
+  background:
+    linear-gradient(to bottom,
+      transparent 0 calc(50% - 1px),
+      var(--accent) calc(50% - 1px) calc(50% + 1px),
+      transparent calc(50% + 1px)),
+    repeating-linear-gradient(to bottom, #d7dce5 0 2px, #ffffff 2px 7px);
+  box-shadow: 0 2px 7px rgba(20, 24, 31, 0.28);
+  cursor: grab;
+}
+input.fader-slider:active::-moz-range-thumb,
+input.seek-slider:active::-moz-range-thumb {
+  box-shadow: 0 1px 4px rgba(20, 24, 31, 0.35);
+  cursor: grabbing;
+}
+@media (forced-colors: active) {
+  input.fader-slider::-webkit-slider-thumb,
+  input.seek-slider::-webkit-slider-thumb {
+    border-color: ButtonText; background: Canvas; box-shadow: none;
+  }
+  input.fader-slider::-moz-range-thumb,
+  input.seek-slider::-moz-range-thumb {
+    border-color: ButtonText; background: Canvas; box-shadow: none;
+  }
+}
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 20px; }
 
 /* Per-show volume trim (show page + player sheet) */
 .trimrow {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px;
   margin: 16px 0; padding: 12px 14px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
 }
-.trimrow label { font-weight: 600; font-size: 1rem; }
-.trimrow input[type="range"] {
-  flex: 1; min-width: 140px; accent-color: var(--accent);
-  height: 44px; margin: 0; cursor: pointer;
-}
+.trimrow label { order: 1; font-weight: 600; font-size: 1rem; }
+.trimrow .trim-slider { order: 2; flex: 1 0 100%; }
 .trimrow .trimvalue {
+  order: 1; margin-left: auto;
   font-weight: 700; font-variant-numeric: tabular-nums;
   min-width: 52px; text-align: right;
 }
-.trimrow .btn.small { min-height: 44px; padding: 5px 16px; }
-.trimrow .hint { flex-basis: 100%; color: var(--muted); font-size: 0.92rem; margin: 0; }
+.trimrow .btn.small { order: 1; min-height: 44px; padding: 5px 16px; }
+.trimrow .hint { order: 3; flex-basis: 100%; color: var(--muted); font-size: 0.92rem; margin: 0; }
 .trimrow.sheet-trim { text-align: left; }
 .sheet-settings { text-align: left; margin-top: 14px; }
 /* Show-page trim disclosure, collapsed at the bottom of the episode list */

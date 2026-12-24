@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.9.5';
+const APP_VERSION = '1.9.6';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -892,6 +892,33 @@ let lastProgressSave = 0;
 // it multiplies with the per-show trim instead of overwriting it.
 let userVolume = 1;
 
+/**
+ * Sync a native range input's filled-track position for WebKit/Blink,
+ * which have no ::-moz-range-progress equivalent. The value itself and
+ * keyboard/pointer behavior remain entirely native.
+ */
+function syncSliderProgress(slider) {
+  if (!slider) return;
+  const min = Number(slider.min || 0);
+  const max = Number(slider.max || 100);
+  const value = Number(slider.value || 0);
+  const pct = max > min ? clamp(((value - min) / (max - min)) * 100, 0, 100) : 0;
+  slider.style.setProperty('--slider-progress', `${pct}%`);
+  slider.style.setProperty('--control-value', String(value));
+  slider.style.setProperty('--attr-min', String(min));
+  slider.style.setProperty('--attr-max', String(max));
+}
+
+function syncVolumeUi() {
+  const slider = $('#volume');
+  if (!slider) return;
+  const pct = Math.round(clamp(Number(slider.value) || 0, 0, 1) * 100);
+  syncSliderProgress(slider);
+  slider.setAttribute('aria-valuetext', `${pct} percent`);
+  const output = $('#volumeValue');
+  if (output) output.textContent = `${pct}%`;
+}
+
 // ------------------------------------------------------- per-show volume
 // Trim is keyed by normalized feed URL. Live items from Podcast Robot
 // carry no feed URL, so fall back to a subscription with the same
@@ -944,12 +971,12 @@ function syncTrimUi() {
   document.querySelectorAll('[data-trim-slider]').forEach((slider) => {
     const db = trimDbForFeed(slider.dataset.feed);
     if (Number(slider.value) !== db) slider.value = String(db);
+    syncSliderProgress(slider);
+    slider.setAttribute('aria-valuetext', formatTrimDb(db));
     const label = slider.closest('.trimrow')?.querySelector('[data-trim-value]');
     if (label) label.textContent = formatTrimDb(db);
     const reset = slider.closest('.trimrow')?.querySelector('[data-action="reset-trim"]');
     if (reset) reset.disabled = db === 0;
-    const summaryValue = slider.closest('.trim-disclosure')?.querySelector('[data-trim-summary-value]');
-    if (summaryValue) summaryValue.textContent = formatTrimDb(db);
   });
   const sheetSlider = $('#sheetTrim');
   if (sheetSlider && current) {
@@ -957,25 +984,27 @@ function syncTrimUi() {
     const db = trimDbForFeed(feedUrl);
     sheetSlider.disabled = !feedUrl;
     if (Number(sheetSlider.value) !== db) sheetSlider.value = String(db);
+    syncSliderProgress(sheetSlider);
+    sheetSlider.setAttribute('aria-valuetext', feedUrl ? formatTrimDb(db) : 'Unavailable');
     $('#sheetTrimValue').textContent = feedUrl ? formatTrimDb(db) : '—';
-    const sheetSummary = $('#sheetTrimSummary');
-    if (sheetSummary) sheetSummary.textContent = feedUrl ? formatTrimDb(db) : '—';
     $('#sheetTrimReset').disabled = !feedUrl || db === 0;
   }
 }
 
 // Show-page trim lives in a collapsed disclosure at the bottom of the
 // episode list: useful, but not the first thing on a show's homepage.
-// The summary carries the current value so state shows unexpanded.
+// The summary is intentionally just "Show Settings"; the trim
+// value appears only inside the expanded disclosure.
 function trimDisclosureHtml(feedUrl) {
   const db = trimDbForFeed(feedUrl);
   return `<details class="trim-disclosure" data-disclosure-key="show-settings">
-      <summary>Show settings · volume <span data-trim-summary-value>${esc(formatTrimDb(db))}</span></summary>
+      <summary>Show Settings</summary>
       <div class="trimrow">
         <label for="showTrim">Volume for this show</label>
-        <input id="showTrim" type="range" min="${TRIM_MIN_DB}" max="${TRIM_MAX_DB}" step="1"
+        <input id="showTrim" class="fader-slider trim-slider" type="range" min="${TRIM_MIN_DB}" max="${TRIM_MAX_DB}" step="1"
           value="${db}" data-trim-slider data-feed="${esc(feedUrl)}"
-          aria-label="Volume trim for this show, in decibels">
+          aria-label="Volume trim for this show, in decibels" aria-valuetext="${esc(formatTrimDb(db))}"
+          style="--slider-progress: ${((db - TRIM_MIN_DB) / (TRIM_MAX_DB - TRIM_MIN_DB)) * 100}%">
         <span class="trimvalue" data-trim-value>${esc(formatTrimDb(db))}</span>
         <button class="btn small" data-action="reset-trim" data-feed="${esc(feedUrl)}"
           ${db === 0 ? 'disabled' : ''}>Reset</button>
@@ -1357,8 +1386,10 @@ function updatePlayerUi() {
     } catch { /* ignore */ }
     const playedPct = dur ? (pos / dur) * 100 : 0;
     const bufferedPct = dur ? Math.min(100, (bufferedEnd / dur) * 100) : 0;
-    seek.style.background = `linear-gradient(to right, var(--accent) 0 ${playedPct}%, #c9ced8 ${playedPct}% ${bufferedPct}%, var(--surface-2) ${bufferedPct}% 100%)`;
-    seek.style.borderRadius = '999px';
+    syncSliderProgress(seek);
+    seek.style.setProperty('--seek-played', `${playedPct}%`);
+    seek.style.setProperty('--seek-buffered', `${bufferedPct}%`);
+    seek.setAttribute('aria-valuetext', dur ? `${formatTime(pos)} of ${formatTime(dur)}` : formatTime(pos));
   }
   $('#timeNow').textContent = formatTime(pos);
   $('#timeLeft').textContent = dur ? `-${formatTime(Math.max(0, dur - pos))}` : '';
@@ -3394,7 +3425,11 @@ const seekEl = $('#seek');
 seekEl.addEventListener('pointerdown', () => { seekScrubbing = true; });
 seekEl.addEventListener('input', () => {
   const dur = Number.isFinite(audio.duration) ? audio.duration : (current?.ep.durationSec || 0);
-  if (dur) $('#timeNow').textContent = formatTime((Number(seekEl.value) / 1000) * dur);
+  const pos = dur ? (Number(seekEl.value) / 1000) * dur : 0;
+  syncSliderProgress(seekEl);
+  seekEl.style.setProperty('--seek-played', `${Number(seekEl.value) / 10}%`);
+  seekEl.setAttribute('aria-valuetext', dur ? `${formatTime(pos)} of ${formatTime(dur)}` : formatTime(pos));
+  if (dur) $('#timeNow').textContent = formatTime(pos);
 });
 seekEl.addEventListener('change', () => {
   if (current?.ep.live) { seekScrubbing = false; return; }
@@ -3411,8 +3446,12 @@ $('#speedSel').addEventListener('change', (e) => {
 $('#sleepSel').addEventListener('change', (e) => setSleepTimer(e.target.value));
 $('#volume').addEventListener('input', (e) => {
   userVolume = clamp(Number(e.target.value) || 0, 0, 1);
+  syncVolumeUi();
   applyVolume();
 });
+syncVolumeUi();
+syncSliderProgress(seekEl);
+syncTrimUi();
 if (isIos()) $('#volumeWrap').classList.add('hidden'); // iOS ignores web volume control
 $('#sheetTrim').addEventListener('input', (e) => {
   if (!current) return;

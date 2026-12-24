@@ -89,7 +89,7 @@ setTimeout(function () {
     <p><span id="sheetLive" class="badge live-badge hidden">● LIVE</span></p>
     <p id="sheetMeta" class="muted"></p>
     <div class="seekwrap" id="seekWrap">
-      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <input id="seek" class="seek-slider" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek" aria-valuetext="0:00" style="--slider-progress: 0%; --seek-played: 0%; --seek-buffered: 0%">
       <div class="seek-times"><span id="timeNow">0:00</span><span id="timeLeft">-0:00</span></div>
     </div>
     <div class="controls">
@@ -124,16 +124,20 @@ setTimeout(function () {
           <option value="episode">End of episode</option>
         </select>
       </label>
-      <label id="volumeWrap">Volume
-        <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
-      </label>
+      <div id="volumeWrap" class="volume-control">
+        <div class="volume-head">
+          <label for="volume">Volume</label>
+          <output id="volumeValue" for="volume">100%</output>
+        </div>
+        <input id="volume" class="fader-slider volume-slider" type="range" min="0" max="1" step="0.05" value="1" aria-valuetext="100 percent" style="--slider-progress: 100%">
+      </div>
     </div>
     <details class="trim-disclosure sheet-settings" data-disclosure-key="show-settings">
-      <summary>Show settings · volume <span id="sheetTrimSummary">0 dB</span></summary>
+      <summary>Show Settings</summary>
       <div class="trimrow sheet-trim">
         <label for="sheetTrim">Volume for this show</label>
-        <input id="sheetTrim" type="range" min="-6" max="6" step="1" value="0"
-          aria-label="Volume trim for this show, in decibels">
+        <input id="sheetTrim" class="fader-slider trim-slider" type="range" min="-6" max="6" step="1" value="0"
+          aria-label="Volume trim for this show, in decibels" aria-valuetext="0 dB" style="--slider-progress: 50%">
         <span class="trimvalue" id="sheetTrimValue">0 dB</span>
         <button id="sheetTrimReset" class="btn small" disabled>Reset</button>
         <p class="hint">Per-show volume trim, −6 to +6 dB, remembered for this
