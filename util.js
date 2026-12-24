@@ -97,6 +97,37 @@ export function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+// Per-show volume trim, in decibels. There is deliberately no WebAudio
+// gain stage (routing non-CORS audio through an AudioContext silences
+// it), so boost is created by reserving headroom on the media element:
+// the full +6 dB of boost is held back, meaning a 0 dB trim plays at
+// 10^(-6/20) ≈ 0.50 element volume and +6 dB reaches full volume.
+// Range is ±6 dB (Sable's call) to keep the reserved-headroom loudness
+// cost for untrimmed shows small; every step of the slider still does
+// exactly what it says, with no saturation at the top.
+// See applyVolume() in app.js.
+export const TRIM_MIN_DB = -6;
+export const TRIM_MAX_DB = 6;
+export const TRIM_RESERVE_DB = 6;
+
+/** Clamp a trim value to the supported ±6 dB range; NaN becomes 0. */
+export function clampTrimDb(trimDb) {
+  const n = Number(trimDb);
+  if (!Number.isFinite(n)) return 0;
+  return clamp(n, TRIM_MIN_DB, TRIM_MAX_DB);
+}
+
+/** Element volume (0..1) for a per-show trim in dB. */
+export function trimToVolume(trimDb) {
+  return Math.min(1, 10 ** ((clampTrimDb(trimDb) - TRIM_RESERVE_DB) / 20));
+}
+
+/** "+3 dB" / "0 dB" / "-5 dB" label for a trim value. */
+export function formatTrimDb(trimDb) {
+  const db = Math.round(clampTrimDb(trimDb));
+  return `${db > 0 ? '+' : ''}${db} dB`;
+}
+
 /**
  * True when a stream URL/type is HLS (m3u8). Safari/iOS play HLS
  * natively; Chromium/Firefox need hls.js (vendored, lazy-loaded).

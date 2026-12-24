@@ -223,6 +223,25 @@ select { font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var
 .player-options label { display: flex; align-items: center; gap: 8px; font-size: 0.92rem; color: var(--muted); font-weight: 600; }
 .player-options input[type="range"] { accent-color: var(--accent); }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 20px; }
+
+/* Per-show volume trim (show page + player sheet) */
+.trimrow {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin: 16px 0; padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.trimrow label { font-weight: 600; font-size: 0.95rem; }
+.trimrow input[type="range"] {
+  flex: 1; min-width: 140px; accent-color: var(--accent);
+  height: 44px; margin: 0; cursor: pointer;
+}
+.trimrow .trimvalue {
+  font-weight: 700; font-variant-numeric: tabular-nums;
+  min-width: 52px; text-align: right;
+}
+.trimrow .btn.small { min-height: 44px; padding: 5px 16px; }
+.trimrow .hint { flex-basis: 100%; color: var(--muted); font-size: 0.85rem; margin: 0; }
+.trimrow.sheet-trim { text-align: left; margin-top: 14px; }
 .queue { text-align: left; margin-top: 24px; }
 .queue h3 { margin: 0 0 6px; }
 

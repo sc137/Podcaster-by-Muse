@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream } from '../util.js';
+import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb } from '../util.js';
 
 test('formatTime / formatDuration', () => {
   assert.equal(formatTime(0), '0:00');
@@ -49,4 +49,31 @@ test('isHlsStream detects HLS by type and by .m3u8 path', () => {
   assert.equal(isHlsStream('https://example.com/stream', 'audio/mpeg'), false);
   assert.equal(isHlsStream('', ''), false);
   assert.equal(isHlsStream(null, null), false);
+});
+
+test('trimToVolume reserves 6 dB of headroom for boost', () => {
+  const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+  close(trimToVolume(0), 10 ** (-6 / 20)); // ≈ 0.501 baseline at 0 dB
+  close(trimToVolume(6), 1); // full boost reaches full element volume
+  close(trimToVolume(-6), 10 ** (-12 / 20)); // ≈ 0.251
+  close(trimToVolume(3), 10 ** (-3 / 20));
+  // Each +1 dB step is a constant ratio (no saturation inside the range).
+  close(trimToVolume(4) / trimToVolume(3), 10 ** (1 / 20));
+});
+
+test('trim clamps beyond ±6 dB and tolerates junk', () => {
+  assert.equal(clampTrimDb(20), 6);
+  assert.equal(clampTrimDb(-20), -6);
+  assert.equal(clampTrimDb('nope'), 0);
+  assert.equal(clampTrimDb(undefined), 0);
+  assert.equal(trimToVolume(99), 1);
+  assert.equal(trimToVolume(-99), trimToVolume(-6));
+  assert.equal(trimToVolume(Number.NaN), trimToVolume(0));
+});
+
+test('formatTrimDb labels', () => {
+  assert.equal(formatTrimDb(3), '+3 dB');
+  assert.equal(formatTrimDb(0), '0 dB');
+  assert.equal(formatTrimDb(-5), '-5 dB');
+  assert.equal(formatTrimDb(99), '+6 dB');
 });

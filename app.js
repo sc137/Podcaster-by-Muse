@@ -30,13 +30,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -65,6 +65,9 @@ let settings = Object.assign({
   speed: 1,
   autoCheck: true,
   backgroundCheck: true,
+  // Car/headset next/previous-track buttons skip within the episode
+  // instead of changing episode (AVRCP head units send track buttons).
+  carSkip: true,
   piApiKey: '',
   piApiSecret: '',
   onboarded: false,
@@ -75,6 +78,7 @@ let queue = LS.get('queue', []);             // [{ep, show}]
 let latestByFeed = LS.get('latest', {});     // feedUrl -> episode snapshot
 let ackedLatest = LS.get('ackedLatest', {}); // feedUrl -> episodeKey last seen in Library
 let lastCheckAt = LS.get('lastCheckAt', null);
+let volumeTrims = LS.get('volumeTrims', {}); // normalized feedUrl -> trim dB (-6..+6)
 
 const saveSubs = () => { LS.set('subscriptions', subscriptions); mirrorToIdb(); };
 const saveSettings = () => LS.set('settings', settings);
@@ -82,6 +86,7 @@ const saveProgress = () => LS.set('progress', progress);
 const savePlayed = () => LS.set('played', [...played]);
 const saveQueue = () => LS.set('queue', queue);
 const saveLatest = () => { LS.set('latest', latestByFeed); mirrorToIdb(); };
+const saveVolumeTrims = () => LS.set('volumeTrims', volumeTrims);
 
 function toast(msg, ms = 3600) {
   const el = $('#toast');
@@ -675,6 +680,93 @@ let currentObjectUrl = null;
 let sleepTimerId = null;
 let sleepAtEpisodeEnd = false;
 let lastProgressSave = 0;
+// Manual volume slider (player sheet, hidden on iOS). Kept separate so
+// it multiplies with the per-show trim instead of overwriting it.
+let userVolume = 1;
+
+// ------------------------------------------------------- per-show volume
+// Trim is keyed by normalized feed URL. Live items from Podcast Robot
+// carry no feed URL, so fall back to a subscription with the same
+// feedId when the show itself cannot be identified by URL.
+function trimFeedUrlFor(show, ep) {
+  const feedUrl = show?.feedUrl || ep?.feedUrl || '';
+  if (feedUrl) return feedUrl;
+  const feedId = show?.feedId ?? ep?.feedId;
+  if (feedId != null) {
+    const sub = subscriptions.find((s) => String(s.feedId) === String(feedId));
+    if (sub) return sub.feedUrl;
+  }
+  return '';
+}
+
+function trimDbForFeed(feedUrl) {
+  if (!feedUrl) return 0;
+  return clampTrimDb(volumeTrims[normalizeFeedUrl(feedUrl)] ?? 0);
+}
+
+function setTrimDbForFeed(feedUrl, trimDb) {
+  if (!feedUrl) return;
+  const key = normalizeFeedUrl(feedUrl);
+  const db = Math.round(clampTrimDb(trimDb));
+  if (db === 0) delete volumeTrims[key];
+  else volumeTrims[key] = db;
+  saveVolumeTrims();
+  // Applies immediately when the trimmed show is the one playing
+  // (including paused: the element volume is set now, heard on resume).
+  if (current && normalizeFeedUrl(trimFeedUrlFor(current.show, current.ep)) === key) {
+    applyVolume();
+  }
+  syncTrimUi();
+}
+
+/**
+ * Set the element volume from the manual slider × the current show's
+ * trim. Trim reserves 6 dB of headroom (see trimToVolume in util.js):
+ * 0 dB trim ≈ 0.50 element volume, +6 dB = full volume. No WebAudio
+ * gain stage — that would silence non-CORS audio. Note iOS Safari
+ * ignores scripted volume on iPhone, so trim has no effect there.
+ */
+function applyVolume() {
+  const trimDb = current ? trimDbForFeed(trimFeedUrlFor(current.show, current.ep)) : 0;
+  audio.volume = clamp(userVolume * trimToVolume(trimDb), 0, 1);
+}
+
+/** Keep every trim slider/label on screen in step with stored values. */
+function syncTrimUi() {
+  document.querySelectorAll('[data-trim-slider]').forEach((slider) => {
+    const db = trimDbForFeed(slider.dataset.feed);
+    if (Number(slider.value) !== db) slider.value = String(db);
+    const label = slider.closest('.trimrow')?.querySelector('[data-trim-value]');
+    if (label) label.textContent = formatTrimDb(db);
+    const reset = slider.closest('.trimrow')?.querySelector('[data-action="reset-trim"]');
+    if (reset) reset.disabled = db === 0;
+  });
+  const sheetSlider = $('#sheetTrim');
+  if (sheetSlider && current) {
+    const feedUrl = trimFeedUrlFor(current.show, current.ep);
+    const db = trimDbForFeed(feedUrl);
+    sheetSlider.disabled = !feedUrl;
+    if (Number(sheetSlider.value) !== db) sheetSlider.value = String(db);
+    $('#sheetTrimValue').textContent = feedUrl ? formatTrimDb(db) : '—';
+    $('#sheetTrimReset').disabled = !feedUrl || db === 0;
+  }
+}
+
+function trimRowHtml(feedUrl) {
+  const db = trimDbForFeed(feedUrl);
+  return `<div class="trimrow">
+      <label for="showTrim">Volume for this show</label>
+      <input id="showTrim" type="range" min="${TRIM_MIN_DB}" max="${TRIM_MAX_DB}" step="1"
+        value="${db}" data-trim-slider data-feed="${esc(feedUrl)}"
+        aria-label="Volume trim for this show, in decibels">
+      <span class="trimvalue" data-trim-value>${esc(formatTrimDb(db))}</span>
+      <button class="btn small" data-action="reset-trim" data-feed="${esc(feedUrl)}"
+        ${db === 0 ? 'disabled' : ''}>Reset</button>
+      <p class="hint">Per-show volume trim, −6 to +6 dB. To make room for
+        boost, overall level is lowered a little: 0 dB plays below full
+        volume and +6 dB reaches it. Turn the device volume up to compensate.</p>
+    </div>`;
+}
 
 // Live streams: audio/mpeg plays directly. HLS (application/x-mpegURL,
 // .m3u8) plays natively in Safari/iOS; Chromium/Firefox need hls.js,
@@ -766,6 +858,7 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   const key = episodeKey(ep);
   if (current && episodeKey(current.ep) === key) {
     if (startAt !== null) { audio.currentTime = startAt; }
+    applyVolume();
     await audio.play().catch(() => {});
     updatePlayerUi();
     return;
@@ -792,6 +885,7 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   // progress entry so Continue listening never shows a bogus position.
   if (ep.live && progress[key]) { delete progress[key]; saveProgress(); }
   audio.playbackRate = ep.live ? 1 : (settings.speed || 1);
+  applyVolume(); // per-show trim for the new show (stream, download, or live)
   const resumeAt = ep.live ? 0 : (startAt ?? progress[key]?.pos ?? 0);
   const onMeta = () => {
     audio.removeEventListener('loadedmetadata', onMeta);
@@ -831,6 +925,7 @@ function saveCurrentProgress() {
 async function togglePlay() {
   if (!current) return;
   if (audio.paused) {
+    applyVolume(); // pick up any trim change made while paused
     if (current.ep.live) {
       // Rejoin at the live edge instead of resuming a stale buffer.
       try { await attachAudioSource(current.ep); } catch (e) { toast(e.message, 5000); return; }
@@ -897,8 +992,14 @@ function setMediaSession() {
     seekbackward: (d) => seekBy(-(d.seekOffset || settings.skipBack)),
     seekforward: (d) => seekBy(d.seekOffset || settings.skipForward),
     seekto: (d) => { if (!current.ep.live && Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; },
+    // Car head units and many headsets send next/previous-track
+    // (AVRCP) rather than seek. With carSkip on (default) both buttons
+    // skip within the episode; off restores next-track = next in
+    // queue. seekBy already no-ops on live streams, so in live mode
+    // with carSkip on both buttons do nothing, matching the disabled
+    // on-screen skip buttons.
     previoustrack: () => seekBy(-settings.skipBack),
-    nexttrack: () => playNextInQueue(),
+    nexttrack: () => (settings.carSkip ? seekBy(settings.skipForward) : playNextInQueue()),
   };
   for (const [action, handler] of Object.entries(handlers)) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* unsupported action */ }
@@ -1048,6 +1149,7 @@ function updatePlayerUi() {
     ? `Downloaded (${formatBytes(downloadedKeys.get(key))})`
     : (downloading.has(key) ? 'Downloading…' : 'Download');
   $('#sheetPlayedBtn').textContent = played.has(key) ? 'Mark unplayed' : 'Mark played';
+  syncTrimUi();
   skipLabels();
 }
 
@@ -1403,6 +1505,7 @@ function showView() {
       </div>
     </div>
     ${liveBannerHtml(show)}
+    ${show.feedUrl ? trimRowHtml(show.feedUrl) : ''}
     ${show.description ? `<p>${esc(show.description)}</p>` : ''}
     <h2>Episodes${data ? ` <span class="muted small">via ${esc(data.source)}</span>` : ''}</h2>
     ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
@@ -1891,6 +1994,7 @@ function exportBackup() {
     played: [...played],
     queue,
     latest: latestByFeed,
+    volumeTrims,
   };
   downloadTextFile('podcast-backup.json', JSON.stringify(backup, null, 2), 'application/json');
   toast('Backup exported. Downloaded audio files are not included.');
@@ -1918,7 +2022,18 @@ async function importBackupText(text) {
   if (Array.isArray(backup.played)) played = new Set([...played, ...backup.played]);
   if (Array.isArray(backup.queue) && !queue.length) queue = backup.queue;
   if (backup.latest) latestByFeed = { ...backup.latest, ...latestByFeed };
-  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest();
+  if (backup.volumeTrims && typeof backup.volumeTrims === 'object') {
+    // Validate/clamp imported trims; local values win on conflict,
+    // matching progress/latest merge behavior above.
+    const restored = {};
+    for (const [feedUrl, db] of Object.entries(backup.volumeTrims)) {
+      const clamped = Math.round(clampTrimDb(db));
+      if (clamped !== 0) restored[normalizeFeedUrl(feedUrl)] = clamped;
+    }
+    volumeTrims = { ...restored, ...volumeTrims };
+    applyVolume();
+  }
+  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest(); saveVolumeTrims();
   toast(`Backup imported: ${added} subscriptions added, ${skipped} already present.`, 6000);
   navigate({ name: 'library' }, { replace: true });
   routeStack.length = 0;
@@ -2133,6 +2248,13 @@ function settingsView() {
       <input type="number" id="skipBackInput" min="5" max="120" step="5" value="${settings.skipBack}">
       <input type="number" id="skipForwardInput" min="5" max="120" step="5" value="${settings.skipForward}">
       <div class="actions"><button class="btn" data-action="save-skips">Save skip amounts</button></div>
+    </div>
+    <div class="field">
+      <label><input type="checkbox" id="carSkipInput" ${settings.carSkip ? 'checked' : ''}>
+        Car / headset buttons skip</label>
+      <p class="hint">Next/previous buttons on a car or headset skip forward/back
+        by your skip amounts instead of changing episode. Turn off to make
+        next-track play the next queued episode.</p>
     </div>
     <div class="field">
       <label><input type="checkbox" id="autoCheckInput" ${settings.autoCheck ? 'checked' : ''}>
@@ -2479,18 +2601,23 @@ async function handleAction(action, el) {
       const all = await downloadsAll();
       for (const d of all) await downloadDelete(d.key);
       subscriptions = []; progress = {}; played = new Set(); queue = [];
-      latestByFeed = {}; ackedLatest = {}; lastCheckAt = null;
+      latestByFeed = {}; ackedLatest = {}; lastCheckAt = null; volumeTrims = {};
       downloadedKeys.clear(); downloadsList = [];
       settings = {
         topics: [...DEFAULT_TOPICS], skipBack: 15, skipForward: 30, speed: 1,
-        autoCheck: true, backgroundCheck: true,
+        autoCheck: true, backgroundCheck: true, carSkip: true,
         piApiKey: '', piApiSecret: '', onboarded: false,
       };
+      applyVolume();
       discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0 };
       episodeCache.clear();
       mirrorToIdb();
       toast('All local data erased.');
       startOnboarding();
+      break;
+    }
+    case 'reset-trim': {
+      setTrimDbForFeed(feed, 0);
       break;
     }
     case 'queue-play': {
@@ -2578,7 +2705,17 @@ document.addEventListener('submit', async (e) => {
   }
 });
 
+document.addEventListener('input', (e) => {
+  const slider = e.target.closest?.('[data-trim-slider]');
+  if (slider) setTrimDbForFeed(slider.dataset.feed, Number(slider.value));
+});
+
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'carSkipInput') {
+    settings.carSkip = e.target.checked;
+    saveSettings();
+    setMediaSession(); // re-register handlers with the new behavior
+  }
   if (e.target.id === 'autoCheckInput') {
     settings.autoCheck = e.target.checked;
     saveSettings();
@@ -2671,8 +2808,19 @@ $('#speedSel').addEventListener('change', (e) => {
   saveSettings();
 });
 $('#sleepSel').addEventListener('change', (e) => setSleepTimer(e.target.value));
-$('#volume').addEventListener('input', (e) => { audio.volume = Number(e.target.value); });
+$('#volume').addEventListener('input', (e) => {
+  userVolume = clamp(Number(e.target.value) || 0, 0, 1);
+  applyVolume();
+});
 if (isIos()) $('#volumeWrap').classList.add('hidden'); // iOS ignores web volume control
+$('#sheetTrim').addEventListener('input', (e) => {
+  if (!current) return;
+  setTrimDbForFeed(trimFeedUrlFor(current.show, current.ep), Number(e.target.value));
+});
+$('#sheetTrimReset').addEventListener('click', () => {
+  if (!current) return;
+  setTrimDbForFeed(trimFeedUrlFor(current.show, current.ep), 0);
+});
 
 // -------------------------------------------------------------------- init
 async function init() {
@@ -2693,6 +2841,7 @@ async function init() {
   }
   $('#speedSel').value = String(settings.speed || 1);
   audio.playbackRate = settings.speed || 1;
+  applyVolume();
   skipLabels();
   registerShows(subscriptions);
   await refreshDownloadIndex();

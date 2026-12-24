@@ -96,6 +96,13 @@
         <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
       </label>
     </div>
+    <div class="trimrow sheet-trim">
+      <label for="sheetTrim">Show volume</label>
+      <input id="sheetTrim" type="range" min="-6" max="6" step="1" value="0"
+        aria-label="Volume trim for this show, in decibels">
+      <span class="trimvalue" id="sheetTrimValue">0 dB</span>
+      <button id="sheetTrimReset" class="btn small" disabled>Reset</button>
+    </div>
     <p id="sleepStatus" class="muted small"></p>
     <div class="sheet-actions">
       <button id="sheetNotesBtn" class="btn">Show notes</button>

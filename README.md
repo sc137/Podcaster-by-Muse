@@ -49,9 +49,17 @@ regular app (see [Quick start](#quick-start)).
   player has a seek bar, configurable skip back/forward (15s / 30s by
   default), playback speed, a sleep timer (including end-of-episode),
   an up-next queue, resume positions, and lock-screen / media controls.
+  Car and headset next/previous buttons skip within the episode by your
+  skip amounts (Settings → Playback → "Car / headset buttons skip", on
+  by default; turn it off to make next-track play the next queued
+  episode instead).
 - **Show pages** — artwork, subscribe/unsubscribe, play the latest episode
   without subscribing, and a funding/donate button when the show provides
-  one.
+  one. A per-show volume trim (−6 to +6 dB, also in the player) evens
+  out quiet and loud shows; it is remembered per show and included in
+  JSON backups. Boost works by reserving a little headroom, so untrimmed
+  shows play slightly below full volume — turn the device volume up to
+  compensate.
 - **Episode pages** — show notes read directly from the show's RSS feed,
   with timestamps as tappable links that jump the player to that moment.
   Chapters, transcripts, soundbites, and people appear when the feed
