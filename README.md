@@ -321,6 +321,17 @@ when you first subscribe, when you install the app, and when the
 installed app launches — granted storage is protected from automatic
 cleanup, but no web app can promise more than that.
 
+Downloads are the one thing that grows without bound, so there is an
+optional retention policy: Settings → Your Data → **Delete downloads**
+is Off by default, or **After finishing** (an episode's download is
+deleted shortly after it is marked played — Undo or marking unplayed
+cancels, and the episode loaded in the player is never deleted), or
+**Keep only latest per show** (the newest download of each show is
+kept; older ones are deleted when a download completes, and existing
+downloads are pruned right away when you choose it). Each show can
+override the global choice in its **Show Settings** — including
+**Keep all**, which exempts that show from automatic deletion.
+
 One honest caveat: because data lives in the browser, clearing site
 data, deleting the installed app / Home Screen icon (on iOS this can
 discard the app's local data), or a browser evicting storage under

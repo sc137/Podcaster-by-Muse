@@ -511,6 +511,9 @@ input.seek-slider:active::-moz-range-thumb {
   margin: 0 0 12px; padding: 0;
   background: transparent; border: 0; border-radius: 0;
 }
+/* Per-show download retention, below the trim inside Show Settings */
+.retention-field { margin: 0 0 14px; text-align: left; }
+.retention-field select { width: 100%; max-width: 420px; }
 /* Settings Advanced disclosure (Podcast Index API key + feed proxy) */
 .settings-disclosure { padding-bottom: 4px; }
 .settings-disclosure summary { gap: 6px; }

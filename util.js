@@ -215,6 +215,97 @@ export function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+// ----------------------------------------------------- download retention
+// Global policy (Settings) with a per-show override (Show Settings).
+// Effective values: 'off' (keep everything), 'after-finishing' (delete
+// an episode's download once it is marked played), 'keep-latest' (one
+// download per show, the newest by published date). The per-show map
+// additionally allows 'global' (no override, the default, stored as
+// absence) and 'keep-all' (exempt from both automatic deletions).
+export const DOWNLOAD_RETENTION_VALUES = ['off', 'after-finishing', 'keep-latest'];
+export const SHOW_DOWNLOAD_RETENTION_VALUES = ['global', 'keep-all', 'after-finishing', 'keep-latest'];
+
+/** Validate a global retention value; anything unknown means Off. */
+export function normalizeDownloadRetention(value) {
+  return DOWNLOAD_RETENTION_VALUES.includes(value) ? value : 'off';
+}
+
+/** Validate a per-show retention value; anything unknown means Use global. */
+export function normalizeShowDownloadRetention(value) {
+  return SHOW_DOWNLOAD_RETENTION_VALUES.includes(value) ? value : 'global';
+}
+
+/**
+ * Validate a feedUrl -> per-show retention map (local storage / backup
+ * import). 'global' entries are dropped (absence is the default), as
+ * are invalid values and empty keys. Keys are kept as given; callers
+ * normalize feed URLs before storing.
+ */
+export function normalizeShowDownloadRetentionMap(input) {
+  const out = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
+  for (const [feedUrl, value] of Object.entries(input)) {
+    const key = String(feedUrl || '').trim();
+    const normalized = normalizeShowDownloadRetention(value);
+    if (key && normalized !== 'global') out[key] = normalized;
+  }
+  return out;
+}
+
+/** Effective policy for a show: per-show override wins over global. */
+export function effectiveDownloadRetention(globalValue, showValue) {
+  const show = normalizeShowDownloadRetention(showValue);
+  return show === 'global' ? normalizeDownloadRetention(globalValue) : show;
+}
+
+/**
+ * Should marking this episode played delete its download?
+ * 'delete' now (after the caller's grace period), 'defer' when it is
+ * the currently loaded episode (never delete what is playing/paused),
+ * or 'keep' when the policy does not call for deletion.
+ */
+export function afterFinishingDecision({ globalValue, showValue, key, currentKey = '' } = {}) {
+  if (!key) return 'keep';
+  if (effectiveDownloadRetention(globalValue, showValue) !== 'after-finishing') return 'keep';
+  return key === currentKey ? 'defer' : 'delete';
+}
+
+function retentionTime(value) {
+  const at = typeof value === 'number' ? value : Date.parse(value || '');
+  return Number.isFinite(at) ? at : -Infinity;
+}
+
+/**
+ * Pick downloads to delete under keep-only-latest. Entries are
+ * { key, feedKey, published, downloadedAt } with feedKey pre-normalized
+ * by the caller. `retentionForFeed(feedKey)` returns the effective
+ * policy for that show; only 'keep-latest' shows are pruned, so
+ * 'keep-all' (and 'after-finishing' / 'off') shows are exempt. The
+ * newest download per show survives (published date, then download
+ * time, then key for determinism); the currently loaded episode is
+ * never deleted, even when it is not the newest. Returns entry keys.
+ */
+export function selectKeepLatestPrune(downloads, { currentKey = '', retentionForFeed = () => 'off' } = {}) {
+  const byFeed = new Map();
+  for (const entry of Array.isArray(downloads) ? downloads : []) {
+    if (!entry?.key || !entry?.feedKey) continue;
+    if (!byFeed.has(entry.feedKey)) byFeed.set(entry.feedKey, []);
+    byFeed.get(entry.feedKey).push(entry);
+  }
+  const doomed = [];
+  for (const [feedKey, entries] of byFeed) {
+    if (effectiveDownloadRetention(retentionForFeed(feedKey), 'global') !== 'keep-latest') continue;
+    const sorted = [...entries].sort((a, b) =>
+      (retentionTime(b.published) - retentionTime(a.published))
+      || (retentionTime(b.downloadedAt) - retentionTime(a.downloadedAt))
+      || String(b.key).localeCompare(String(a.key)));
+    for (const entry of sorted.slice(1)) {
+      if (entry.key !== currentKey) doomed.push(entry.key);
+    }
+  }
+  return doomed;
+}
+
 // Per-show volume trim, in decibels. There is deliberately no WebAudio
 // gain stage (routing non-CORS audio through an AudioContext silences
 // it), so boost is created by reserving headroom on the media element:

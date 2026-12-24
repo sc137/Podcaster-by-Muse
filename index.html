@@ -143,6 +143,18 @@ setTimeout(function () {
         <p class="hint">Per-show volume trim, −6 to +6 dB, remembered for this
           show. The Volume slider above is the overall level.</p>
       </div>
+      <div class="field retention-field">
+        <label for="sheetRetention">Downloads for this show</label>
+        <select id="sheetRetention">
+          <option value="global" selected>Use global (Off)</option>
+          <option value="keep-all">Keep all</option>
+          <option value="after-finishing">Delete after finishing</option>
+          <option value="keep-latest">Keep only latest</option>
+        </select>
+        <p class="hint">Overrides the global Delete downloads setting
+          (Settings → Your Data) for this show only. Keep all exempts
+          this show from automatic deletion.</p>
+      </div>
     </details>
     <p id="sleepStatus" class="muted small"></p>
     <div class="sheet-actions">

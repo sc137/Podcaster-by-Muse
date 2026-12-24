@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.12.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -105,6 +105,9 @@ let settings = Object.assign({
   // Car/headset next/previous-track buttons skip within the episode
   // instead of changing episode (AVRCP head units send track buttons).
   carSkip: true,
+  // Download retention: 'off' | 'after-finishing' | 'keep-latest'.
+  // Per-show overrides live in showDownloadRetention (Show Settings).
+  downloadRetention: 'off',
   piApiKey: '',
   piApiSecret: '',
   // Optional bring-your-own CORS proxy URL template ({url} placeholder).
@@ -121,6 +124,12 @@ let ackedLatest = LS.get('ackedLatest', {}); // feedUrl -> episodeKey last seen 
 let dismissedLatest = normalizeDismissedLatest(LS.get('dismissedLatest', {})); // episodeKey -> dismissed-at ISO
 let lastCheckAt = LS.get('lastCheckAt', null);
 let volumeTrims = LS.get('volumeTrims', {}); // normalized feedUrl -> trim dB (-6..+6)
+settings.downloadRetention = normalizeDownloadRetention(settings.downloadRetention);
+// normalized feedUrl -> 'keep-all' | 'after-finishing' | 'keep-latest'
+// (absence = use the global setting)
+let showDownloadRetention = normalizeShowDownloadRetentionMap(
+  Object.fromEntries(Object.entries(LS.get('showDownloadRetention', {}) || {})
+    .map(([feedUrl, value]) => [normalizeFeedUrl(feedUrl), value])));
 
 const saveSubs = () => { LS.set('subscriptions', subscriptions); mirrorToIdb(); };
 const saveSettings = () => { LS.set('settings', settings); mirrorToIdb(); };
@@ -130,6 +139,7 @@ const saveQueue = () => LS.set('queue', queue);
 const saveLatest = () => { LS.set('latest', latestByFeed); mirrorToIdb(); };
 const saveDismissedLatest = () => LS.set('dismissedLatest', dismissedLatest);
 const saveVolumeTrims = () => LS.set('volumeTrims', volumeTrims);
+const saveShowDownloadRetention = () => LS.set('showDownloadRetention', showDownloadRetention);
 
 function toast(msg, ms = 3600, { error = false, actionLabel = '', onAction = null } = {}) {
   const el = $('#toast');
@@ -1057,8 +1067,16 @@ async function downloadEpisode(ep, show) {
       downloadedAt: new Date().toISOString(),
     });
     downloadedKeys.set(key, blob.size);
+    // Keep-only-latest: a completed download prunes older downloads
+    // of the same show (never the currently loaded episode).
+    const pruned = await pruneKeepLatestDownloads(show?.feedUrl || ep.feedUrl);
+    // Downloading an already-played episode under after-finishing
+    // schedules its deletion after the same grace period.
+    if (played.has(key)) scheduleRetentionDelete(key).catch(() => {});
     refreshStorageStatus({ force: true }).catch(() => {});
-    toast(`Downloaded (${formatBytes(blob.size)}).`);
+    toast(pruned.length
+      ? `Downloaded (${formatBytes(blob.size)}). Deleted ${pruned.length} older download${pruned.length === 1 ? '' : 's'} of this show (keep only latest).`
+      : `Downloaded (${formatBytes(blob.size)}).`, pruned.length ? 6000 : 3600);
   } catch (e) {
     toast(e.message, 6000);
   } finally {
@@ -1075,6 +1093,195 @@ function snapshotShow(show) {
 function snapshotEpisode(ep) {
   const { notesHtml, ...rest } = ep;
   return rest;
+}
+
+// --------------------------------------------------- download retention
+// Global policy in Settings -> Your Data, per-show override in Show
+// Settings. 'after-finishing' deletes an episode's download a short
+// grace period after it is marked played (finished, dismissed, or
+// manual), so Undo / mark-unplayed can cancel it; the currently
+// loaded episode is never deleted — deletion defers until another
+// episode loads. 'keep-latest' keeps one download per show (newest
+// by published date), pruned when a download completes and
+// immediately when the user selects it. 'keep-all' per show exempts
+// that show from both. Decision logic lives in util.js.
+const RETENTION_GRACE_MS = 10 * 1000;
+const pendingRetentionDeletes = new Map(); // episodeKey -> {timer, feedUrl, title}
+const deferredRetentionDeletes = new Map(); // episodeKey -> {feedUrl, title}
+
+function showRetentionForFeed(feedUrl) {
+  if (!feedUrl) return 'global';
+  return normalizeShowDownloadRetention(showDownloadRetention[normalizeFeedUrl(feedUrl)]);
+}
+
+function effectiveRetentionForFeed(feedUrl) {
+  return effectiveDownloadRetention(settings.downloadRetention, showRetentionForFeed(feedUrl));
+}
+
+function retentionLabel(value) {
+  return {
+    off: 'Off',
+    'keep-all': 'Keep all',
+    'after-finishing': 'Delete after finishing',
+    'keep-latest': 'Keep only latest',
+  }[value] || 'Off';
+}
+
+/** Delete downloads by key, protecting the loaded episode. Returns deleted keys. */
+async function deleteDownloadsByKey(keys) {
+  const currentKey = current ? episodeKey(current.ep) : '';
+  const deleted = [];
+  for (const key of keys) {
+    if (!key || key === currentKey || !downloadedKeys.has(key)) continue;
+    cancelRetentionDelete(key);
+    await downloadDelete(key).catch(() => {});
+    downloadedKeys.delete(key);
+    deleted.push(key);
+  }
+  if (deleted.length) {
+    downloadsList = await refreshDownloadIndex();
+    refreshStorageStatus({ force: true }).catch(() => {});
+    updatePlayerUi();
+    render();
+  }
+  return deleted;
+}
+
+/**
+ * Keep-only-latest prune. With a feedUrl, only that show is
+ * considered (download completed / per-show setting chosen); without
+ * one, every show whose effective policy is keep-latest (global
+ * setting chosen). Shows set to keep-all / after-finishing are exempt
+ * via the effective-policy check in selectKeepLatestPrune.
+ */
+async function pruneKeepLatestDownloads(feedUrl = '') {
+  const all = await downloadsAll();
+  const wantedFeed = feedUrl ? normalizeFeedUrl(feedUrl) : '';
+  const entries = all
+    .map((d) => ({
+      key: d.key,
+      feedKey: normalizeFeedUrl(d.show?.feedUrl || d.ep?.feedUrl || ''),
+      published: d.ep?.published,
+      downloadedAt: d.downloadedAt,
+    }))
+    .filter((entry) => entry.feedKey && (!wantedFeed || entry.feedKey === wantedFeed));
+  const doomed = selectKeepLatestPrune(entries, {
+    currentKey: current ? episodeKey(current.ep) : '',
+    retentionForFeed: (feedKey) => effectiveRetentionForFeed(feedKey),
+  });
+  return deleteDownloadsByKey(doomed);
+}
+
+function cancelRetentionDelete(key) {
+  const pending = pendingRetentionDeletes.get(key);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingRetentionDeletes.delete(key);
+  }
+  deferredRetentionDeletes.delete(key);
+}
+
+function cancelAllRetentionDeletes() {
+  for (const pending of pendingRetentionDeletes.values()) clearTimeout(pending.timer);
+  pendingRetentionDeletes.clear();
+  deferredRetentionDeletes.clear();
+}
+
+async function runRetentionDelete(key, { feedUrl = '', title = '' } = {}) {
+  pendingRetentionDeletes.delete(key);
+  // Recheck everything at fire time: policy may have changed, the
+  // episode may have been marked unplayed, or it may be loaded now.
+  if (!played.has(key) || !downloadedKeys.has(key)) return;
+  const decision = afterFinishingDecision({
+    globalValue: settings.downloadRetention,
+    showValue: showRetentionForFeed(feedUrl),
+    key,
+    currentKey: current ? episodeKey(current.ep) : '',
+  });
+  if (decision === 'keep') return;
+  if (decision === 'defer') {
+    deferredRetentionDeletes.set(key, { feedUrl, title });
+    return;
+  }
+  const deleted = await deleteDownloadsByKey([key]);
+  if (deleted.length) {
+    toast(title ? `Deleted download: ${title}.` : 'Deleted download of finished episode.', 5000);
+  }
+}
+
+/** Called when an episode is marked played; schedules after-finishing deletion. */
+async function scheduleRetentionDelete(key) {
+  if (!key || !downloadedKeys.has(key) || pendingRetentionDeletes.has(key)) return;
+  const rec = await downloadGet(key);
+  if (!rec || !played.has(key)) return;
+  const feedUrl = rec.show?.feedUrl || rec.ep?.feedUrl || '';
+  const decision = afterFinishingDecision({
+    globalValue: settings.downloadRetention,
+    showValue: showRetentionForFeed(feedUrl),
+    key,
+    currentKey: '', // grace runs first; loaded-episode check happens at fire time
+  });
+  if (decision !== 'delete') return;
+  const title = rec.ep?.title || '';
+  const timer = setTimeout(() => {
+    runRetentionDelete(key, { feedUrl, title }).catch(() => {});
+  }, RETENTION_GRACE_MS);
+  pendingRetentionDeletes.set(key, { timer, feedUrl, title });
+}
+
+/** A different episode just loaded: run deletions deferred while loaded. */
+function processDeferredRetentionDeletes() {
+  const currentKey = current ? episodeKey(current.ep) : '';
+  for (const [key, info] of [...deferredRetentionDeletes]) {
+    if (key === currentKey) continue;
+    deferredRetentionDeletes.delete(key);
+    runRetentionDelete(key, info).catch(() => {});
+  }
+}
+
+/**
+ * Apply a global retention choice. Selecting keep-only-latest prunes
+ * existing downloads immediately (explicit user action) and reports
+ * the count; after-finishing applies to episodes marked played from
+ * now on, never retroactively.
+ */
+async function setGlobalDownloadRetention(value) {
+  settings.downloadRetention = normalizeDownloadRetention(value);
+  saveSettings();
+  syncTrimUi(); // refresh "Use global (...)" labels
+  if (settings.downloadRetention === 'keep-latest') {
+    const pruned = await pruneKeepLatestDownloads();
+    toast(pruned.length
+      ? `Keep only latest per show: deleted ${pruned.length} older download${pruned.length === 1 ? '' : 's'}. Shows set to Keep all were not touched.`
+      : 'Keep only latest per show: no older downloads to delete.', 6000);
+  } else if (settings.downloadRetention === 'after-finishing') {
+    toast('Downloads will be deleted after episodes are marked played.', 5000);
+  } else {
+    toast('Automatic download deletion is off.');
+  }
+  render();
+}
+
+/** Apply a per-show retention override; keep-only-latest prunes that show now. */
+async function setShowDownloadRetention(feedUrl, value) {
+  if (!feedUrl) return;
+  const key = normalizeFeedUrl(feedUrl);
+  const normalized = normalizeShowDownloadRetention(value);
+  if (normalized === 'global') delete showDownloadRetention[key];
+  else showDownloadRetention[key] = normalized;
+  saveShowDownloadRetention();
+  syncTrimUi();
+  if (normalized === 'keep-latest') {
+    const pruned = await pruneKeepLatestDownloads(feedUrl);
+    toast(pruned.length
+      ? `Keep only latest for this show: deleted ${pruned.length} older download${pruned.length === 1 ? '' : 's'}.`
+      : 'Keep only latest for this show: no older downloads to delete.', 6000);
+  } else {
+    toast(normalized === 'global'
+      ? `Downloads for this show follow the global setting (${retentionLabel(settings.downloadRetention)}).`
+      : `Downloads for this show: ${retentionLabel(normalized)}.`, 5000);
+  }
+  render();
 }
 
 // ----------------------------------------------------------------- player
@@ -1302,6 +1509,37 @@ function syncTrimUi() {
     $('#sheetTrimValue').textContent = feedUrl ? formatTrimDb(db) : '—';
     $('#sheetTrimReset').disabled = !feedUrl || db === 0;
   }
+  // Download-retention selects (show page + player sheet) follow the
+  // stored per-show override; "Use global" names the global policy.
+  document.querySelectorAll('[data-retention-select]').forEach((select) => {
+    const value = showRetentionForFeed(select.dataset.feed);
+    if (select.value !== value) select.value = value;
+    const globalOption = select.querySelector('option[value="global"]');
+    if (globalOption) {
+      globalOption.textContent = `Use global (${retentionLabel(settings.downloadRetention)})`;
+    }
+  });
+  const sheetRetention = $('#sheetRetention');
+  if (sheetRetention && current) {
+    const feedUrl = trimFeedUrlFor(current.show, current.ep);
+    sheetRetention.disabled = !feedUrl;
+    sheetRetention.value = feedUrl ? showRetentionForFeed(feedUrl) : 'global';
+    const globalOption = sheetRetention.querySelector('option[value="global"]');
+    if (globalOption) {
+      globalOption.textContent = `Use global (${retentionLabel(settings.downloadRetention)})`;
+    }
+  }
+}
+
+function retentionOptionsHtml(selected) {
+  const options = [
+    ['global', `Use global (${retentionLabel(settings.downloadRetention)})`],
+    ['keep-all', 'Keep all'],
+    ['after-finishing', 'Delete after finishing'],
+    ['keep-latest', 'Keep only latest'],
+  ];
+  return options.map(([value, label]) =>
+    `<option value="${value}" ${value === selected ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
 
 // Show-page trim lives in a collapsed disclosure at the bottom of the
@@ -1324,6 +1562,15 @@ function trimDisclosureHtml(feedUrl) {
         <p class="hint">Per-show volume trim, −6 to +6 dB. To make room for
           boost, overall level is lowered a little: 0 dB plays below full
           volume and +6 dB reaches it. Turn the device volume up to compensate.</p>
+      </div>
+      <div class="field retention-field">
+        <label for="showRetention">Downloads for this show</label>
+        <select id="showRetention" data-retention-select data-feed="${esc(feedUrl)}">
+          ${retentionOptionsHtml(showRetentionForFeed(feedUrl))}
+        </select>
+        <p class="hint">Overrides the global Delete downloads setting
+          (Settings → Your Data) for this show only. Keep all exempts
+          this show from automatic deletion.</p>
       </div>
     </details>`;
 }
@@ -1429,6 +1676,9 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   }
   saveCurrentProgress();
   current = { ep: snapshotEpisode(ep), show: snapshotShow(show) };
+  // The previously loaded episode is unloaded now, so any
+  // after-finishing deletion deferred while it was loaded can run.
+  processDeferredRetentionDeletes();
   currentChaptersKey = key;
   currentChapters = chapterCache.get(key) || [];
   loadChaptersForEpisode(current.ep);
@@ -1516,9 +1766,13 @@ function markPlayed(key, value = true) {
     delete progress[key];
   } else {
     played.delete(key);
+    // Marking unplayed within the grace period cancels the
+    // after-finishing download deletion.
+    cancelRetentionDelete(key);
   }
   savePlayed();
   saveProgress();
+  if (value) scheduleRetentionDelete(key).catch(() => {});
 }
 
 /**
@@ -1568,6 +1822,8 @@ function dismissLatestEpisode(key, title = '') {
   toast('Dismissed and marked played.', 7000, {
     actionLabel: 'Undo',
     onAction: () => {
+      // Undo within the grace period cancels download deletion too.
+      cancelRetentionDelete(key);
       if (wasDismissedAt) dismissedLatest[key] = wasDismissedAt;
       else delete dismissedLatest[key];
       saveDismissedLatest();
@@ -2903,6 +3159,7 @@ function exportBackup() {
     latest: latestByFeed,
     dismissedLatest,
     volumeTrims,
+    showDownloadRetention,
   };
   downloadTextFile('podcast-backup.json', JSON.stringify(backup, null, 2), 'application/json');
   toast('Backup exported. Downloaded audio files are not included.');
@@ -2928,6 +3185,7 @@ async function importBackupText(text) {
     // template from a file.
     const { piApiKey, piApiSecret, feedProxyUrl, ...restoredSettings } = backup.settings;
     settings = { ...settings, ...restoredSettings };
+    settings.downloadRetention = normalizeDownloadRetention(settings.downloadRetention);
   }
   if (backup.progress) progress = { ...backup.progress, ...progress };
   if (Array.isArray(backup.played)) played = new Set([...played, ...backup.played]);
@@ -2954,7 +3212,14 @@ async function importBackupText(text) {
     volumeTrims = { ...restored, ...volumeTrims };
     applyVolume();
   }
-  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest(); saveDismissedLatest(); saveVolumeTrims();
+  if (backup.showDownloadRetention && typeof backup.showDownloadRetention === 'object') {
+    // Validate imported overrides; local values win on conflict.
+    const restored = normalizeShowDownloadRetentionMap(
+      Object.fromEntries(Object.entries(backup.showDownloadRetention)
+        .map(([feedUrl, value]) => [normalizeFeedUrl(feedUrl), value])));
+    showDownloadRetention = { ...restored, ...showDownloadRetention };
+  }
+  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest(); saveDismissedLatest(); saveVolumeTrims(); saveShowDownloadRetention();
   requestPersistentStorageAfterFirstSubscription(previousCount, added);
   toast(`Backup imported: ${added} subscriptions added, ${skipped} already present.`, 6000);
   navigate({ name: 'library' }, { replace: true });
@@ -3178,6 +3443,20 @@ function settingsView() {
     <h2>Your Data</h2>
     <p class="muted">Subscriptions, progress, queue and settings live in this browser's local storage. Downloaded episodes live in IndexedDB on this device. Nothing is sent anywhere except the requests needed to search directories and fetch feeds/audio. No accounts, no analytics, no tracking.</p>
     ${formatStorageStatus(storageStatus).map((line) => `<p class="muted small">${esc(line)}</p>`).join('')}
+    <div class="field">
+      <label for="downloadRetentionInput">Delete downloads</label>
+      <select id="downloadRetentionInput">
+        <option value="off" ${settings.downloadRetention === 'off' ? 'selected' : ''}>Off</option>
+        <option value="after-finishing" ${settings.downloadRetention === 'after-finishing' ? 'selected' : ''}>After finishing</option>
+        <option value="keep-latest" ${settings.downloadRetention === 'keep-latest' ? 'selected' : ''}>Keep only latest per show</option>
+      </select>
+      <p class="hint">After finishing deletes an episode's download shortly
+        after it is marked played (Undo or marking unplayed cancels; the
+        episode loaded in the player is never deleted). Keep only latest
+        keeps the newest download of each show and deletes older ones —
+        choosing it prunes existing downloads right away. Any show can
+        override this in its Show Settings, including Keep all.</p>
+    </div>
     <div class="actions">
       <button class="btn" data-action="export-backup">Export JSON backup</button>
       <button class="btn" data-action="import-backup">Import JSON backup</button>
@@ -3473,6 +3752,7 @@ async function handleAction(action, el) {
       break;
     }
     case 'delete-download': {
+      cancelRetentionDelete(key);
       await downloadDelete(key);
       downloadedKeys.delete(key);
       downloadsList = await refreshDownloadIndex();
@@ -3759,11 +4039,13 @@ async function handleAction(action, el) {
     }
     case 'clear-data': {
       if (!confirm('Erase all subscriptions, progress, queue, settings and downloads stored on this device? Export an OPML or JSON backup first if you want to keep them.')) break;
+      cancelAllRetentionDeletes();
       localStorage.clear();
       const all = await downloadsAll();
       for (const d of all) await downloadDelete(d.key);
       subscriptions = []; progress = {}; played = new Set(); queue = [];
       latestByFeed = {}; ackedLatest = {}; dismissedLatest = {}; lastCheckAt = null; volumeTrims = {};
+      showDownloadRetention = {};
       appleLookupCache = {}; appleResolveCache = {};
       storagePersistRecord = null;
       storagePersistReasonsTried.clear();
@@ -3775,6 +4057,7 @@ async function handleAction(action, el) {
       settings = {
         topics: [...DEFAULT_TOPICS], skipBack: 15, skipForward: 30, speed: 1,
         autoCheck: true, backgroundCheck: true, carSkip: true,
+        downloadRetention: 'off',
         piApiKey: '', piApiSecret: '', feedProxyUrl: '', onboarded: false,
       };
       applyVolume();
@@ -3898,6 +4181,13 @@ document.addEventListener('change', (e) => {
     saveSettings();
     setupPeriodicSync();
   }
+  if (e.target.id === 'downloadRetentionInput') {
+    setGlobalDownloadRetention(e.target.value).catch(() => {});
+  }
+  const retentionSelect = e.target.closest?.('[data-retention-select]');
+  if (retentionSelect) {
+    setShowDownloadRetention(retentionSelect.dataset.feed, retentionSelect.value).catch(() => {});
+  }
 });
 
 // OPML import: file picker + drag and drop.
@@ -4008,6 +4298,10 @@ $('#sheetTrim').addEventListener('input', (e) => {
 $('#sheetTrimReset').addEventListener('click', () => {
   if (!current) return;
   setTrimDbForFeed(trimFeedUrlFor(current.show, current.ep), 0);
+});
+$('#sheetRetention').addEventListener('change', (e) => {
+  if (!current) return;
+  setShowDownloadRetention(trimFeedUrlFor(current.show, current.ep), e.target.value).catch(() => {});
 });
 
 // -------------------------------------------------------------------- init
