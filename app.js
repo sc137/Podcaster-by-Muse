@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.12.0';
+const APP_VERSION = '1.12.1';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2117,6 +2117,21 @@ function showCard(show) {
   </button>`;
 }
 
+// Episode rows lead with the show/episode artwork (rounded square)
+// with a play/pause badge overlaid bottom-right; tapping the artwork
+// plays/pauses, same action as the old pink circle button.
+function episodeArtButton(ep, show, key, isPlaying) {
+  const art = ep.image || show?.image || 'icon.svg';
+  return `
+    <button class="ep-play ${isPlaying ? 'playing' : ''}" data-action="play-episode"
+      data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
+      aria-label="${isPlaying ? 'Pause' : 'Play'} ${esc(ep.title)}">
+      <img class="ep-art" src="${esc(art)}" alt="" loading="lazy"
+        onerror="this.onerror=null;this.src='icon.svg'">
+      <span class="ep-art-badge" aria-hidden="true">${isPlaying ? PAUSE_ICON : PLAY_ICON}</span>
+    </button>`;
+}
+
 function episodeRow(ep, show, { showName = false, dismissible = false } = {}) {
   const key = episodeKey(ep);
   const prog = progress[key];
@@ -2132,9 +2147,7 @@ function episodeRow(ep, show, { showName = false, dismissible = false } = {}) {
   ].filter(Boolean).join(' · ');
   const rowHtml = `
   <div class="row ${dismissible ? 'swipe-content' : ''} ${played.has(key) ? 'played' : ''}" data-ep-row="${esc(key)}">
-    <button class="ep-play ${isPlaying ? 'playing' : ''}" data-action="play-episode"
-      data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
-      aria-label="${isPlaying ? 'Pause' : 'Play'} ${esc(ep.title)}">${isPlaying ? '❚❚' : '▶'}</button>
+    ${episodeArtButton(ep, show, key, isPlaying)}
     <button class="grow" style="border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;padding:0"
       data-action="open-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">
       <span class="title">${esc(ep.title)}${played.has(key) ? ' <span class="badge soft">played</span>' : ''}</span>
@@ -2843,7 +2856,7 @@ function downloadsView() {
     <p class="muted">${downloadsList.length} episode${downloadsList.length === 1 ? '' : 's'} · ${formatBytes(total)} stored on this device.</p>
     ${downloadsList.map((d) => `
       <div class="row" style="cursor:default">
-        <button class="ep-play" data-action="play-episode" data-feed="${esc(d.show?.feedUrl || d.ep.feedUrl)}" data-key="${esc(d.key)}" aria-label="Play ${esc(d.ep.title)}">▶</button>
+        ${episodeArtButton(d.ep, d.show, d.key, Boolean(current && episodeKey(current.ep) === d.key && !audio.paused))}
         <span class="grow">
           <span class="title">${esc(d.ep.title)}</span>
           <span class="sub">${esc(d.show?.title || '')} · ${formatBytes(d.size)} · ${formatDate(d.downloadedAt)}</span>
