@@ -1,5 +1,14 @@
 // util.js — pure helpers shared by the PWA and Node tests. No DOM access.
 
+// Feed/directory URLs are untrusted: only http(s) may become a link
+// href (blocks javascript:/data: URLs from a malicious feed).
+export function safeHttpUrl(value) {
+  try {
+    const url = new URL(String(value ?? '').trim());
+    return (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : '';
+  } catch { return ''; }
+}
+
 export function escapeHtml(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -295,7 +304,7 @@ export function selectKeepLatestPrune(downloads, { currentKey = '', retentionFor
   const doomed = [];
   for (const [feedKey, entries] of byFeed) {
     if (effectiveDownloadRetention(retentionForFeed(feedKey), 'global') !== 'keep-latest') continue;
-    const sorted = [...entries].sort((a, b) =>
+    const sorted = entries.toSorted((a, b) =>
       (retentionTime(b.published) - retentionTime(a.published))
       || (retentionTime(b.downloadedAt) - retentionTime(a.downloadedAt))
       || String(b.key).localeCompare(String(a.key)));

@@ -309,6 +309,37 @@ Troubleshooting proxy errors:
   requests to Podcast Index itself. Your feed proxy template never
   leaves the device except in requests to your own proxy.
 
+## Security and accessibility notes
+
+Audited against Google's Modern Web Guidance (accessibility,
+performance, security, privacy, form-factor, OS text scaling) at
+v1.12.2, then feature-frozen:
+
+- A Content-Security-Policy ships as a `<meta>` tag (GitHub Pages
+  cannot set response headers): scripts only from this origin plus a
+  hash of the inline boot watchdog, no objects/frames, feeds/audio/
+  artwork over HTTPS (localhost HTTP allowed for the dev feed-proxy
+  option). Inline `style` attributes remain allowed — slider and
+  progress values are set that way. Header-only protections
+  (`frame-ancestors`, CSP reporting, COOP/COEP) are not available on
+  GitHub Pages and are deferred unless hosting moves.
+- Feed HTML is sanitized to an allow-list before display; active and
+  foreign content (script, iframe, SVG, forms, …) is removed with its
+  contents, links/images must be http(s), and feed-supplied link URLs
+  (funding, website, episode page, people) are scheme-checked before
+  they become hrefs. Outbound links use `noopener noreferrer`; the
+  referrer policy is `strict-origin-when-cross-origin`.
+- Keyboard/screen-reader: skip link, landmarks, per-route document
+  titles, `aria-current` on tabs, labeled form controls, visible
+  focus everywhere, and the player sheet is a dialog (Esc closes,
+  focus is trapped inside and returned to the opener). Touch targets
+  are at least 44px, text uses relative units and honors OS text
+  scaling, and reduced-motion/forced-colors preferences are respected.
+- Deferred deliberately: dark theme (light-only by design), manifest
+  shortcuts and richer install prompts (the install guide covers
+  volatile, single-engine APIs), and minification/bundling (no build
+  step is a feature; the shell is small and service-worker cached).
+
 ## Storage
 
 Everything is local to this browser on this device: subscriptions,

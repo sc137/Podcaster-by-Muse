@@ -10,7 +10,9 @@ test('episode rows lead with artwork + play/pause badge, not a plain circle', ()
   assert.match(app, /const art = ep\.image \|\| show\?\.image \|\| 'icon\.svg';/);
   // Decorative, lazy, broken-image fallback to the app icon.
   assert.match(app, /<img class="ep-art" src="\$\{esc\(art\)\}" alt="" loading="lazy"/);
-  assert.match(app, /onerror="this\.onerror=null;this\.src='icon\.svg'"/);
+  // Broken-image fallback via capture-phase listener (no inline handler; CSP).
+  assert.match(app, /img\.classList\.contains\('ep-art'\)/);
+  assert.doesNotMatch(app, /onerror=/);
   // Badge swaps play/pause SVG with playing state; aria-label matches.
   assert.match(app, /ep-art-badge" aria-hidden="true">\$\{isPlaying \? PAUSE_ICON : PLAY_ICON\}/);
   assert.match(app, /aria-label="\$\{isPlaying \? 'Pause' : 'Play'\} \$\{esc\(ep\.title\)\}"/);

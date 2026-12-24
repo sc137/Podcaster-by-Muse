@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.12.1';
+const APP_VERSION = '1.12.2';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2126,8 +2126,7 @@ function episodeArtButton(ep, show, key, isPlaying) {
     <button class="ep-play ${isPlaying ? 'playing' : ''}" data-action="play-episode"
       data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
       aria-label="${isPlaying ? 'Pause' : 'Play'} ${esc(ep.title)}">
-      <img class="ep-art" src="${esc(art)}" alt="" loading="lazy"
-        onerror="this.onerror=null;this.src='icon.svg'">
+      <img class="ep-art" src="${esc(art)}" alt="" loading="lazy" decoding="async">
       <span class="ep-art-badge" aria-hidden="true">${isPlaying ? PAUSE_ICON : PLAY_ICON}</span>
     </button>`;
 }
@@ -2434,6 +2433,7 @@ function discoverView() {
   const { query, results, note, topics, trending, trendingError } = discoverState;
   let html = `
     <form id="searchForm" class="searchbar">
+      <label class="sr-only" for="searchInput">Search podcasts</label>
       <input type="search" id="searchInput" placeholder="Search podcasts…" value="${esc(query)}" autocomplete="off" enterkeyhint="search">
       <button class="btn primary" type="submit">Search</button>
     </form>`;
@@ -2543,8 +2543,8 @@ function showView() {
   return `
     <div class="showhead">
       <div class="artwrap">
-        <img src="${esc(show.image || 'icon.svg')}" alt="Artwork for ${esc(show.title)}">
-        ${show.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
+        <img src="${esc(show.image || 'icon.svg')}" alt="Artwork for ${esc(show.title)}" decoding="async" fetchpriority="high">
+        ${safeHttpUrl(show.funding?.url) ? `<a class="fundingbtn" href="${esc(safeHttpUrl(show.funding.url))}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
       </div>
       <div class="meta">
         <h2>${esc(show.title)}</h2>
@@ -2554,7 +2554,7 @@ function showView() {
           <button class="btn ${subscribed ? '' : 'primary'}" data-action="toggle-subscribe" data-feed="${esc(show.feedUrl)}">
             ${subscribed ? 'Unsubscribe' : 'Subscribe'}</button>
           ${episodes.length ? `<button class="btn" data-action="play-latest" data-feed="${esc(show.feedUrl)}">▶ Latest episode</button>` : ''}
-          ${show.link ? `<a class="btn" style="text-decoration:none" href="${esc(show.link)}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
+          ${safeHttpUrl(show.link) ? `<a class="btn" style="text-decoration:none" href="${esc(safeHttpUrl(show.link))}" target="_blank" rel="noopener noreferrer">Website</a>` : ''}
         </div>
       </div>
     </div>
@@ -2649,7 +2649,11 @@ async function refreshShow() {
 
 // --------------------------------------------------------- episode / notes
 const ALLOWED_TAGS = new Set(['P', 'BR', 'A', 'UL', 'OL', 'LI', 'STRONG', 'B', 'EM', 'I', 'U',
-  'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'IMG', 'FIGURE', 'FIGCAPTION', 'HR', 'CODE', 'PRE', 'SPAN', 'DIV']);
+  'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'IMG', 'FIGURE', 'FIGCAPTION', 'HR', 'CODE', 'PRE', 'SPAN', 'DIV']);
+// Removed with their contents (never unwrapped): active/foreign content
+// from an untrusted feed must not survive sanitization in any form.
+const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM',
+  'INPUT', 'BUTTON', 'SVG', 'MATH', 'TEMPLATE', 'NOSCRIPT', 'LINK', 'META', 'TITLE', 'TEXTAREA', 'SELECT']);
 
 /** Sanitize feed HTML, then turn timestamps into tappable seek buttons. */
 function renderNotesHtml(html) {
@@ -2657,6 +2661,15 @@ function renderNotesHtml(html) {
   const walk = (node) => {
     for (const child of [...node.childNodes]) {
       if (child.nodeType === Node.ELEMENT_NODE) {
+        if (DROP_TAGS.has(child.tagName)) { child.remove(); continue; }
+        // Feed H1/H2 would break the page heading outline; demote to H3.
+        if (child.tagName === 'H1' || child.tagName === 'H2') {
+          const h3 = doc.createElement('h3');
+          h3.append(...child.childNodes);
+          child.replaceWith(h3);
+          walk(h3);
+          continue;
+        }
         if (!ALLOWED_TAGS.has(child.tagName)) {
           child.replaceWith(...child.childNodes);
           continue;
@@ -2667,7 +2680,7 @@ function renderNotesHtml(html) {
           if (!keep) child.removeAttribute(attr.name);
         }
         if (child.tagName === 'A') { child.target = '_blank'; child.rel = 'noopener noreferrer'; }
-        if (child.tagName === 'IMG') child.loading = 'lazy';
+        if (child.tagName === 'IMG') { child.loading = 'lazy'; child.decoding = 'async'; child.referrerPolicy = 'no-referrer'; }
         walk(child);
       }
     }
@@ -2805,8 +2818,8 @@ function episodeView() {
   return `
     <div class="showhead">
       <div class="artwrap">
-        <img src="${esc(ep.image || show?.image || 'icon.svg')}" alt="">
-        ${show?.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
+        <img src="${esc(ep.image || show?.image || 'icon.svg')}" alt="" decoding="async" fetchpriority="high">
+        ${safeHttpUrl(show?.funding?.url) ? `<a class="fundingbtn" href="${esc(safeHttpUrl(show.funding.url))}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
       </div>
       <div class="meta">
         <h2>${esc(ep.title)}</h2>
@@ -2823,13 +2836,13 @@ function episodeView() {
           <button class="btn" data-action="download-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">
             ${downloadedKeys.has(key) ? `Downloaded (${formatBytes(downloadedKeys.get(key))})` : (downloading.has(key) ? 'Downloading…' : '↓ Download')}</button>
           <button class="btn" data-action="toggle-played" data-key="${esc(key)}">${played.has(key) ? 'Mark unplayed' : 'Mark played'}</button>
-          ${ep.link ? `<a class="btn" style="text-decoration:none" href="${esc(ep.link)}" target="_blank" rel="noopener noreferrer">Episode page</a>` : ''}
+          ${safeHttpUrl(ep.link) ? `<a class="btn" style="text-decoration:none" href="${esc(safeHttpUrl(ep.link))}" target="_blank" rel="noopener noreferrer">Episode page</a>` : ''}
         </div>
       </div>
     </div>
     ${persons.length ? `<h2>People</h2><div class="persons">${persons.map((p) => `
       <span class="person">${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : ''}
-      ${p.href ? `<a href="${esc(p.href)}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>` : esc(p.name)}
+      ${safeHttpUrl(p.href) ? `<a href="${esc(safeHttpUrl(p.href))}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>` : esc(p.name)}
       ${p.role ? `<span class="muted small">${esc(p.role)}</span>` : ''}</span>`).join('')}</div>` : ''}
     ${ep.soundbites?.length ? `<h2>Soundbites</h2><div class="actions">${ep.soundbites.map((s) => `
       <button class="btn small" data-action="seek-to" data-seconds="${s.start}">▶ ${esc(s.title || formatTime(s.start))} (${formatTime(s.start)})</button>`).join('')}</div>` : ''}
@@ -3409,7 +3422,7 @@ function settingsView() {
     <form id="addFeedForm" class="field">
       <label for="addFeedUrl">Add by RSS feed URL</label>
       <div class="searchbar">
-        <input type="url" id="addFeedUrl" placeholder="https://example.com/feed.xml" required>
+        <input type="url" id="addFeedUrl" placeholder="https://example.com/feed.xml" required inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button class="btn" type="submit">Add</button>
       </div>
     </form>
@@ -3417,15 +3430,16 @@ function settingsView() {
     <h2>Discover</h2>
     <div class="field">
       <label for="topicsInput">Topic rows (one per line)</label>
-      <textarea id="topicsInput">${esc(settings.topics.join('\n'))}</textarea>
+      <textarea id="topicsInput" spellcheck="false">${esc(settings.topics.join('\n'))}</textarea>
       <div class="actions"><button class="btn" data-action="save-topics">Save topics</button></div>
     </div>
 
     <h2>Playback</h2>
     <div class="field">
-      <label>Skip back / forward (seconds)</label>
-      <input type="number" id="skipBackInput" min="5" max="120" step="5" value="${settings.skipBack}">
-      <input type="number" id="skipForwardInput" min="5" max="120" step="5" value="${settings.skipForward}">
+      <label for="skipBackInput">Skip back (seconds)</label>
+      <input type="number" id="skipBackInput" min="5" max="120" step="5" inputmode="numeric" value="${settings.skipBack}">
+      <label for="skipForwardInput">Skip forward (seconds)</label>
+      <input type="number" id="skipForwardInput" min="5" max="120" step="5" inputmode="numeric" value="${settings.skipForward}">
       <div class="actions"><button class="btn" data-action="save-skips">Save skip amounts</button></div>
     </div>
     <div class="field">
@@ -3490,11 +3504,11 @@ function settingsView() {
         Status: ${piConfigured() ? 'configured' : 'not configured (not needed)'}.</p>
       <div class="field">
         <label for="piApiKeyInput">Podcast Index API key</label>
-        <input type="password" id="piApiKeyInput" autocomplete="off" value="${esc(settings.piApiKey || '')}">
+        <input type="password" id="piApiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(settings.piApiKey || '')}">
       </div>
       <div class="field">
         <label for="piApiSecretInput">Podcast Index API secret</label>
-        <input type="password" id="piApiSecretInput" autocomplete="off" value="${esc(settings.piApiSecret || '')}">
+        <input type="password" id="piApiSecretInput" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(settings.piApiSecret || '')}">
       </div>
       <div class="actions">
         <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
@@ -3637,7 +3651,10 @@ const TITLES = { library: 'Podcasts', discover: 'Discover', downloads: 'Download
 function render() {
   const tabForRoute = ['library', 'discover', 'downloads', 'settings'].includes(route.name) ? route.name : null;
   document.querySelectorAll('.tab').forEach((tab) => {
-    tab.classList.toggle('active', tab.dataset.tab === tabForRoute);
+    const active = tab.dataset.tab === tabForRoute;
+    tab.classList.toggle('active', active);
+    if (active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
   });
   $('#backBtn').classList.toggle('hidden', routeStack.length === 0);
   $('#appTitle').textContent = route.name === 'show' && showState.show
@@ -3645,6 +3662,9 @@ function render() {
     : route.name === 'episode' && episodeState.show
       ? episodeState.show.title
       : TITLES[route.name] || 'Podcasts';
+  document.title = route.name === 'library' || route.name === 'onboarding'
+    ? 'Podcaster'
+    : `${$('#appTitle').textContent} · Podcaster`;
 
   // Preserve horizontal carousel scroll across re-renders (live /
   // trending / topic / subscription rows), keyed by data-scroll-key,
@@ -4231,6 +4251,14 @@ window.addEventListener('drop', async (e) => {
   else importOpmlText(text, file.name);
 });
 
+// Artwork fallback without inline handlers (CSP script-src 'self'):
+// broken episode-row artwork swaps to the app icon, once.
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (img instanceof HTMLImageElement && img.classList.contains('ep-art')
+      && !img.src.endsWith('/icon.svg')) img.src = 'icon.svg';
+}, true);
+
 // Player chrome wiring.
 $('#miniPlay').addEventListener('click', togglePlay);
 $('#playBtn').addEventListener('click', togglePlay);
@@ -4240,13 +4268,39 @@ $('#backBtn2').addEventListener('click', () => seekBy(-settings.skipBack));
 $('#fwdBtn2').addEventListener('click', () => seekBy(settings.skipForward));
 $('#nextBtn').addEventListener('click', playNext);
 $('#prevBtn').addEventListener('click', playPrevious);
+let sheetReturnFocus = null;
 function setSheetOpen(open) {
-  $('#playerSheet').classList.toggle('hidden', !open);
+  const sheet = $('#playerSheet');
+  const wasOpen = !sheet.classList.contains('hidden');
+  sheet.classList.toggle('hidden', !open);
   // Lock page scroll while the sheet is open so Safari shows only the
   // sheet's scrollbar, not the background page's as well.
   document.documentElement.classList.toggle('sheet-open', open);
   document.body.classList.toggle('sheet-open', open);
+  if (open && !wasOpen) {
+    // Dialog behavior: remember the opener, move focus into the sheet.
+    sheetReturnFocus = document.activeElement;
+    $('#sheetClose').focus();
+  } else if (!open && wasOpen && sheetReturnFocus?.isConnected) {
+    sheetReturnFocus.focus();
+    sheetReturnFocus = null;
+  }
 }
+// Esc closes the player sheet; Tab stays inside it while open.
+document.addEventListener('keydown', (e) => {
+  const sheet = $('#playerSheet');
+  if (sheet.classList.contains('hidden')) return;
+  if (e.key === 'Escape') { e.preventDefault(); setSheetOpen(false); return; }
+  if (e.key !== 'Tab') return;
+  const focusables = [...sheet.querySelectorAll(
+    'button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, a[href]')]
+    .filter((el) => el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
 $('#miniInfo').addEventListener('click', () => {
   setSheetOpen(true);
   renderQueue();

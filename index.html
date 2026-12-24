@@ -10,6 +10,13 @@
 <title>Podcaster</title>
 <meta name="description" content="A local-first podcast player PWA. Subscriptions, progress and downloads stay on your device. OPML import/export.">
 <meta name="color-scheme" content="light">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<!-- CSP (GitHub Pages cannot set headers, so meta): scripts only from
+     this origin plus the hashed boot watchdog below; feeds/audio/art
+     are https: (plus localhost for the dev feed-proxy option);
+     inline style attributes are used for slider/progress values.
+     frame-ancestors/reporting need real headers — see README. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-GTQZ331tZkxeb8Ep1VeQDTDwhS8QjENwZ1C9zbdCaV4='; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob: http://localhost:* http://127.0.0.1:*; media-src 'self' https: blob: data: http://localhost:* http://127.0.0.1:*; connect-src 'self' https: blob: http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -19,6 +26,12 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Podcaster">
 <link rel="stylesheet" href="styles.css">
+<link rel="modulepreload" href="util.js">
+<link rel="modulepreload" href="opml.js">
+<link rel="modulepreload" href="apple.js">
+<link rel="modulepreload" href="podcastindex.js">
+<link rel="modulepreload" href="robot.js">
+<link rel="modulepreload" href="onboarding.js">
 <script>
 // Boot watchdog: if app.js has not signalled a first render within 8s,
 // the shell is likely a broken mix of old/new cached files. Self-heal
@@ -49,6 +62,7 @@ setTimeout(function () {
 </script>
 </head>
 <body>
+<a class="skip-link" href="#view">Skip to content</a>
 <header class="appbar">
   <button id="backBtn" class="iconbtn hidden" aria-label="Back">&#8592;</button>
   <h1 id="appTitle">Podcasts</h1>
@@ -56,7 +70,7 @@ setTimeout(function () {
   <button id="refreshBtn" class="iconbtn refresh-btn" aria-label="Check for new episodes" title="Check for new episodes" aria-busy="false"><span class="refresh-icon" aria-hidden="true">&#8635;</span></button>
 </header>
 
-<main id="view" aria-live="polite"></main>
+<main id="view" tabindex="-1"></main>
 
 <nav class="tabbar" aria-label="Main">
   <button data-tab="library" class="tab active"><span class="tabicon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>Library</button>
@@ -66,7 +80,7 @@ setTimeout(function () {
 </nav>
 
 <section id="miniPlayer" class="mini hidden" aria-label="Now playing">
-  <img id="miniArt" alt="" width="48" height="48">
+  <img id="miniArt" alt="" width="48" height="48" decoding="async">
   <button id="miniInfo" class="mini-info">
     <span id="miniTitle" class="mini-title"></span>
     <span id="miniShow" class="mini-show"></span>
@@ -77,14 +91,14 @@ setTimeout(function () {
   <button id="miniFwd" class="iconbtn" aria-label="Skip forward"></button>
 </section>
 
-<section id="playerSheet" class="sheet hidden" aria-label="Player">
+<section id="playerSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
   <div class="sheet-head">
     <button id="sheetClose" class="iconbtn" aria-label="Close player">&#8964;</button>
     <span id="sheetShow" class="sheet-show"></span>
     <button id="sheetQueueBtn" class="iconbtn" aria-label="Queue">&#9776;</button>
   </div>
   <div class="sheet-body">
-    <img id="sheetArt" alt="" width="260" height="260">
+    <img id="sheetArt" alt="" width="260" height="260" decoding="async">
     <h2 id="sheetTitle"></h2>
     <p><span id="sheetLive" class="badge live-badge hidden">● LIVE</span></p>
     <p id="sheetMeta" class="muted"></p>

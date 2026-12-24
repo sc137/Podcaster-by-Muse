@@ -6,31 +6,32 @@
     "news"
   ],
   "description": "A local-first podcast player. Subscriptions, progress and downloads stay on your device. OPML import/export.",
+  "dir": "ltr",
   "display": "standalone",
   "icons": [
     {
-      "src": "icon-192.png",
+      "purpose": "any",
       "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
+      "src": "icon-192.png",
+      "type": "image/png"
     },
     {
+      "purpose": "any",
+      "sizes": "512x512",
       "src": "icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
+      "type": "image/png"
     },
     {
+      "purpose": "maskable",
+      "sizes": "512x512",
       "src": "icon-maskable-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "type": "image/png"
     },
     {
-      "src": "icon.svg",
+      "purpose": "any",
       "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
+      "src": "icon.svg",
+      "type": "image/svg+xml"
     }
   ],
   "id": "./",
@@ -38,6 +39,36 @@
   "name": "Podcaster",
   "orientation": "portrait",
   "scope": "./",
+  "screenshots": [
+    {
+      "form_factor": "narrow",
+      "label": "Library with latest episodes",
+      "sizes": "780x1688",
+      "src": "docs/screenshots/library.png",
+      "type": "image/png"
+    },
+    {
+      "form_factor": "narrow",
+      "label": "Player",
+      "sizes": "780x1688",
+      "src": "docs/screenshots/player.png",
+      "type": "image/png"
+    },
+    {
+      "form_factor": "narrow",
+      "label": "Discover shows",
+      "sizes": "780x1688",
+      "src": "docs/screenshots/discover.png",
+      "type": "image/png"
+    },
+    {
+      "form_factor": "narrow",
+      "label": "Live shows",
+      "sizes": "780x1688",
+      "src": "docs/screenshots/live.png",
+      "type": "image/png"
+    }
+  ],
   "short_name": "Podcaster",
   "start_url": "./",
   "theme_color": "#ffffff"
