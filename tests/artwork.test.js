@@ -23,7 +23,7 @@ test('pickArtwork takes first usable candidate, upgraded', () => {
 });
 
 test('loadShow persists show metadata to subscription on every path', () => {
-  assert.match(app, /function persistShowMetadata\(merged, feedUrl\)/);
+  assert.match(app, /function persistShowMetadata\(merged, feedUrl, \{ deferSave = false \} = \{\}\)/);
   const calls = app.match(/persistShowMetadata\(merged, feedUrl\);/g) || [];
   assert.ok(calls.length >= 4, `expected >=4 persist calls, got ${calls.length}`);
 });

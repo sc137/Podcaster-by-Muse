@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, upgradeArtworkUrl, pickArtwork, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, upgradeArtworkUrl, pickArtwork, validateProxyTemplate, isProxyConfigured, fetchFeedText, parseLatestRss } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.12.4';
+const APP_VERSION = '1.12.5';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -123,6 +123,7 @@ let latestByFeed = LS.get('latest', {});     // feedUrl -> episode snapshot
 let ackedLatest = LS.get('ackedLatest', {}); // feedUrl -> episodeKey last seen in Library
 let dismissedLatest = normalizeDismissedLatest(LS.get('dismissedLatest', {})); // episodeKey -> dismissed-at ISO
 let lastCheckAt = LS.get('lastCheckAt', null);
+let feedCheckAt = LS.get('feedCheckAt', {}); // normalized feedUrl -> epoch ms of last latest check
 let volumeTrims = LS.get('volumeTrims', {}); // normalized feedUrl -> trim dB (-6..+6)
 settings.downloadRetention = normalizeDownloadRetention(settings.downloadRetention);
 // normalized feedUrl -> 'keep-all' | 'after-finishing' | 'keep-latest'
@@ -830,9 +831,9 @@ function fillShowGaps(merged, record, feedUrl) {
 // subscription fields win except image/author/description/link,
 // which refresh from the feed. Private feeds reach here only via
 // their own RSS (loadShow never sends them to directories).
-function persistShowMetadata(merged, feedUrl) {
+function persistShowMetadata(merged, feedUrl, { deferSave = false } = {}) {
   const idx = subscriptions.findIndex((sub) => normalizeFeedUrl(sub.feedUrl) === normalizeFeedUrl(feedUrl));
-  if (idx < 0 || !merged) return;
+  if (idx < 0 || !merged) return false;
   const sub = subscriptions[idx];
   const snap = snapshotShow(merged);
   const next = { ...sub };
@@ -850,8 +851,9 @@ function persistShowMetadata(merged, feedUrl) {
     next.feedUrl = sub.feedUrl; // keep the URL the user imported
     next.category = sub.category || '';
     subscriptions[idx] = next;
-    saveSubs();
+    if (!deferSave) saveSubs();
   }
+  return changed;
 }
 
 // Artwork for an episode row: episode image, then the show object,
@@ -1956,12 +1958,27 @@ function addToQueue(ep, show) {
   renderQueue();
 }
 
-audio.addEventListener('timeupdate', () => {
+// timeupdate fires ~4x/sec; full player UI writes (artwork lookup,
+// labels, trim sync, slider styles) at that rate compete with feed
+// parsing/rendering on Safari's main thread. Refresh the dynamic UI
+// at most once a second — the seek/time readout granularity is 1s
+// anyway. Play/pause/seek handlers still update immediately.
+let lastPlayerUiAt = 0;
+let lastMediaSessionAt = 0;
+function updatePlayerUiThrottled() {
+  const now = Date.now();
+  if (now - lastPlayerUiAt < 1000) return;
+  lastPlayerUiAt = now;
   updatePlayerUi();
+}
+audio.addEventListener('timeupdate', () => {
+  updatePlayerUiThrottled();
   if (Date.now() - lastProgressSave > 5000) {
     lastProgressSave = Date.now();
     saveCurrentProgress();
   }
+  if (Date.now() - lastMediaSessionAt < 1000) return;
+  lastMediaSessionAt = Date.now();
   if ('mediaSession' in navigator && !current?.ep.live && Number.isFinite(audio.duration) && audio.duration > 0) {
     try {
       navigator.mediaSession.setPositionState({
@@ -1975,7 +1992,7 @@ audio.addEventListener('timeupdate', () => {
 audio.addEventListener('play', updatePlayerUi);
 audio.addEventListener('pause', () => { saveCurrentProgress(); updatePlayerUi(); });
 audio.addEventListener('loadedmetadata', updatePlayerUi);
-audio.addEventListener('progress', updatePlayerUi);
+audio.addEventListener('progress', updatePlayerUiThrottled);
 audio.addEventListener('error', () => {
   if (current?.ep.live && !audio.paused) {
     toast('Live stream interrupted. It may have ended, or the connection dropped.', 5000);
@@ -2031,58 +2048,81 @@ function paintPlayButtons(playing) {
 }
 
 let seekScrubbing = false;
+let playerStaticSignature = '';
 function updatePlayerUi() {
   const mini = $('#miniPlayer');
   if (!current) {
     mini.classList.add('hidden');
     document.body.classList.remove('has-mini');
+    playerStaticSignature = '';
     return;
   }
-  mini.classList.remove('hidden');
-  document.body.classList.add('has-mini');
-  const art = episodeArtwork(current.ep, current.show);
   const live = Boolean(current.ep.live);
-  document.body.classList.toggle('live-playing', live);
-  $('#miniArt').src = art;
-  $('#miniTitle').textContent = current.ep.title;
-  $('#miniShow').textContent = live
-    ? `● LIVE · ${current.show?.title || ''}`
-    : (current.show?.title || '');
   const playing = !audio.paused && !audio.ended;
-  paintPlayButtons(playing);
   const dur = live ? 0 : (Number.isFinite(audio.duration) ? audio.duration : (current.ep.durationSec || 0));
   const pos = audio.currentTime || 0;
-  $('#miniProgressBar').style.width = live ? '100%' : (dur ? `${(pos / dur) * 100}%` : '0%');
-  $('#sheetArt').src = art;
-  $('#sheetTitle').textContent = current.ep.title;
-  $('#sheetShow').textContent = current.show?.title || '';
-  $('#sheetLive').classList.toggle('hidden', !live);
-  const started = current.ep.start || current.ep.published;
-  $('#sheetMeta').textContent = live
-    ? ['Live now', started ? `started ${new Date(started).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : '']
-      .filter(Boolean).join(' · ')
-    : [formatDate(current.ep.published), dur ? formatDuration(dur) : '']
-      .filter(Boolean).join(' · ');
-  // Live: no seek bar, no skip, no speed, no download/played/notes.
-  $('#seekWrap').classList.toggle('hidden', live);
-  for (const id of ['#miniBack', '#miniFwd', '#backBtn2', '#fwdBtn2', '#prevBtn']) {
-    $(id).disabled = live;
-    $(id).classList.toggle('dimmed', live);
-  }
-  // ⏮/⏭ navigate chapters when the episode has them; otherwise they
-  // restart the episode / play the next queued episode. Labels say
-  // which behavior is active.
+  const key = episodeKey(current.ep);
   const hasChapters = chaptersForCurrent().length > 0;
-  const prevLabel = hasChapters ? 'Previous chapter' : 'Restart episode';
-  const nextLabel = hasChapters ? 'Next chapter' : 'Next in queue';
-  $('#prevBtn').setAttribute('aria-label', prevLabel);
-  $('#prevBtn').title = prevLabel;
-  $('#nextBtn').setAttribute('aria-label', nextLabel);
-  $('#nextBtn').title = nextLabel;
-  $('#speedSel').disabled = live;
-  $('#sheetDownloadBtn').classList.toggle('hidden', live);
-  $('#sheetPlayedBtn').classList.toggle('hidden', live);
-  $('#sheetNotesBtn').classList.toggle('hidden', live);
+  const trimFeed = trimFeedUrlFor(current.show, current.ep);
+  // Static player chrome (artwork, titles, labels, buttons, trim)
+  // only rewrites when something it displays actually changes.
+  // timeupdate/progress then touch only progress/seek/time below.
+  const signature = [
+    key, live, playing, hasChapters, route.name,
+    current.ep.title, current.show?.title || '', current.ep.image || '', current.show?.image || '',
+    Math.round(dur), downloadedKeys.get(key) || '', downloading.has(key), played.has(key),
+    settings.skipBack, settings.skipForward, trimFeed, trimDbForFeed(trimFeed),
+    showRetentionForFeed(trimFeed), settings.downloadRetention,
+  ].join('|');
+  if (signature !== playerStaticSignature) {
+    playerStaticSignature = signature;
+    mini.classList.remove('hidden');
+    document.body.classList.add('has-mini');
+    const art = episodeArtwork(current.ep, current.show);
+    document.body.classList.toggle('live-playing', live);
+    $('#miniArt').src = art;
+    $('#miniTitle').textContent = current.ep.title;
+    $('#miniShow').textContent = live
+      ? `● LIVE · ${current.show?.title || ''}`
+      : (current.show?.title || '');
+    paintPlayButtons(playing);
+    $('#sheetArt').src = art;
+    $('#sheetTitle').textContent = current.ep.title;
+    $('#sheetShow').textContent = current.show?.title || '';
+    $('#sheetLive').classList.toggle('hidden', !live);
+    const started = current.ep.start || current.ep.published;
+    $('#sheetMeta').textContent = live
+      ? ['Live now', started ? `started ${new Date(started).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : '']
+        .filter(Boolean).join(' · ')
+      : [formatDate(current.ep.published), dur ? formatDuration(dur) : '']
+        .filter(Boolean).join(' · ');
+    // Live: no seek bar, no skip, no speed, no download/played/notes.
+    $('#seekWrap').classList.toggle('hidden', live);
+    for (const id of ['#miniBack', '#miniFwd', '#backBtn2', '#fwdBtn2', '#prevBtn']) {
+      $(id).disabled = live;
+      $(id).classList.toggle('dimmed', live);
+    }
+    // ⏮/⏭ navigate chapters when the episode has them; otherwise they
+    // restart the episode / play the next queued episode. Labels say
+    // which behavior is active.
+    const prevLabel = hasChapters ? 'Previous chapter' : 'Restart episode';
+    const nextLabel = hasChapters ? 'Next chapter' : 'Next in queue';
+    $('#prevBtn').setAttribute('aria-label', prevLabel);
+    $('#prevBtn').title = prevLabel;
+    $('#nextBtn').setAttribute('aria-label', nextLabel);
+    $('#nextBtn').title = nextLabel;
+    $('#speedSel').disabled = live;
+    $('#sheetDownloadBtn').classList.toggle('hidden', live);
+    $('#sheetPlayedBtn').classList.toggle('hidden', live);
+    $('#sheetNotesBtn').classList.toggle('hidden', live);
+    $('#sheetDownloadBtn').textContent = downloadedKeys.has(key)
+      ? `Downloaded (${formatBytes(downloadedKeys.get(key))})`
+      : (downloading.has(key) ? 'Downloading…' : 'Download');
+    $('#sheetPlayedBtn').textContent = played.has(key) ? 'Mark unplayed' : 'Mark played';
+    syncTrimUi();
+    skipLabels();
+  }
+  $('#miniProgressBar').style.width = live ? '100%' : (dur ? `${(pos / dur) * 100}%` : '0%');
   if (!seekScrubbing) {
     const seek = $('#seek');
     seek.value = dur ? String(Math.round((pos / dur) * 1000)) : '0';
@@ -2100,13 +2140,6 @@ function updatePlayerUi() {
   }
   $('#timeNow').textContent = formatTime(pos);
   $('#timeLeft').textContent = dur ? `-${formatTime(Math.max(0, dur - pos))}` : '';
-  const key = episodeKey(current.ep);
-  $('#sheetDownloadBtn').textContent = downloadedKeys.has(key)
-    ? `Downloaded (${formatBytes(downloadedKeys.get(key))})`
-    : (downloading.has(key) ? 'Downloading…' : 'Download');
-  $('#sheetPlayedBtn').textContent = played.has(key) ? 'Mark unplayed' : 'Mark played';
-  syncTrimUi();
-  skipLabels();
 }
 
 function renderQueue() {
@@ -2118,7 +2151,7 @@ function renderQueue() {
   }
   list.innerHTML = queue.map((item, i) => `
     <div class="row" style="cursor:default">
-      <img src="${esc(episodeArtwork(item.ep, item.show))}" alt="" loading="lazy">
+      <img src="${esc(episodeArtwork(item.ep, item.show))}" alt="" loading="lazy" decoding="async">
       <span class="grow">
         <span class="title">${esc(item.ep.title)}</span>
         <span class="sub">${esc(item.show?.title || '')}</span>
@@ -2158,7 +2191,7 @@ function isNewEpisode(feedUrl) {
 function showCard(show) {
   return `
   <button class="showcard" data-action="open-show" data-feed="${esc(show.feedUrl)}">
-    <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="" loading="lazy">
+    <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="" loading="lazy" decoding="async">
     <span class="title">${esc(show.title)}${liveForFeedId(show.feedId) ? '<span class="badge live-badge">● LIVE</span>' : ''}${isNewEpisode(show.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
     <span class="sub">${esc(show.author || '')}</span>
   </button>`;
@@ -2390,7 +2423,7 @@ function liveCard(ep) {
       ${opening ? 'disabled aria-busy="true"' : ''}
       aria-label="Open ${esc(ep.feedTitle || ep.title)}">
       <span class="liveart">
-        <img src="${esc(episodeArtwork(ep, null))}" alt="" loading="lazy">
+        <img src="${esc(episodeArtwork(ep, null))}" alt="" loading="lazy" decoding="async">
         <span class="badge live-badge">● LIVE</span>
       </span>
       <span class="title">${esc(ep.title)}</span>
@@ -2467,7 +2500,7 @@ function libraryView() {
       .map(showCard).join('')}</div>
     ${subscriptions.map((sub) => `
       <button class="row" data-action="open-show" data-feed="${esc(sub.feedUrl)}">
-        <img src="${esc(pickArtwork(sub.image) || 'icon.svg')}" alt="" loading="lazy">
+        <img src="${esc(pickArtwork(sub.image) || 'icon.svg')}" alt="" loading="lazy" decoding="async">
         <span class="grow">
           <span class="title">${esc(sub.title)}${liveForFeedId(sub.feedId) ? '<span class="badge live-badge">● LIVE</span>' : ''}${isNewEpisode(sub.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
           <span class="sub">${esc(sub.author || sub.feedUrl)}</span>
@@ -2489,7 +2522,7 @@ function discoverView() {
     html += results.length
       ? results.map((show) => `
         <div class="row" style="cursor:default">
-          <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="" loading="lazy">
+          <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="" loading="lazy" decoding="async">
           <button class="grow" style="border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;padding:0"
             data-action="open-show" data-feed="${esc(show.feedUrl)}">
             <span class="title">${esc(show.title)}</span>
@@ -2888,7 +2921,7 @@ function episodeView() {
       </div>
     </div>
     ${persons.length ? `<h2>People</h2><div class="persons">${persons.map((p) => `
-      <span class="person">${p.img ? `<img src="${esc(pickArtwork(p.img))}" alt="" loading="lazy">` : ''}
+      <span class="person">${p.img ? `<img src="${esc(pickArtwork(p.img))}" alt="" loading="lazy" decoding="async">` : ''}
       ${safeHttpUrl(p.href) ? `<a href="${esc(safeHttpUrl(p.href))}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>` : esc(p.name)}
       ${p.role ? `<span class="muted small">${esc(p.role)}</span>` : ''}</span>`).join('')}</div>` : ''}
     ${ep.soundbites?.length ? `<h2>Soundbites</h2><div class="actions">${ep.soundbites.map((s) => `
@@ -3017,6 +3050,7 @@ function queueEnrichment(subs) {
 }
 async function runEnrichment() {
   enrichRunning = true;
+  let enrichedAny = false;
   while (enrichQueue.length) {
     const feedUrl = enrichQueue.shift();
     const idx = subscriptions.findIndex((s) => s.feedUrl === feedUrl);
@@ -3025,7 +3059,8 @@ async function runEnrichment() {
     // Complete metadata is not enough: an Apple collectionId is what lets
     // the episode fallback work when RSS is CORS-blocked, so resolve and
     // persist it for OPML-imported / add-by-URL shows too.
-    if (sub.image && sub.author && sub.description && sub.itunesId) continue;
+    if (sub.image && sub.author && sub.description
+      && (sub.itunesId || isPrivateFeedUrl(feedUrl))) continue;
     // Private feeds: enrich only from the feed itself, never send the
     // credential-bearing URL to Robot/PI/Apple.
     const privateFeed = isPrivateFeedUrl(feedUrl);
@@ -3047,7 +3082,12 @@ async function runEnrichment() {
         }
         if (!enriched?.image) {
           try {
-            const { show } = await fetchRss(feedUrl);
+            // Channel metadata only: latest-only scan, not a full
+            // DOMParser pass over every episode in the feed.
+            const { text } = await fetchFeedText(feedUrl, {
+              proxyTemplate: settings.feedProxyUrl,
+            });
+            const { show } = parseLatestRss(text, feedUrl);
             enriched = { ...(enriched || {}), ...show, itunesId: enriched?.itunesId || null };
           } catch { /* RSS blocked */ }
         }
@@ -3073,13 +3113,125 @@ async function runEnrichment() {
             category: subscriptions[currentIdx].category || '',
           };
           saveSubs();
-          if (route.name === 'library') render();
+          enrichedAny = true;
         }
       }
     } catch { /* enrichment is best-effort */ }
     await new Promise((r) => setTimeout(r, 400)); // stay well under rate limits
+    await yieldToMainThread();
   }
   enrichRunning = false;
+  // One render for the whole enrichment batch, not one per show.
+  if (enrichedAny && route.name === 'library') render();
+}
+
+
+// Yield so feed parsing/rendering never monopolizes Safari's main
+// thread during a bulk check. scheduler.yield is Chromium-only today;
+// setTimeout is the Safari-safe fallback.
+async function yieldToMainThread() {
+  try {
+    if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') {
+      await scheduler.yield();
+      return;
+    }
+  } catch { /* fall through */ }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Latest episode only, for bulk Library refresh. This deliberately
+ * does NOT call loadShow: that force-parses every episode (full notes,
+ * persons, transcripts) and kicks off directory enrichment per show,
+ * which can lock up Safari's installed-app process with a 15-show
+ * library. Here RSS is fetched direct-first / own-proxy-on-failure
+ * (same privacy ordering as fetchRss) and scanned for channel
+ * metadata + newest item only. Directory fallbacks run only when RSS
+ * fails, request one episode, and never enrich metadata. Private
+ * feeds skip directories entirely, exactly as in loadShow.
+ * Returns { show, episode, source, metadataChanged }.
+ */
+async function loadLatestEpisode(sub) {
+  const feedUrl = sub.feedUrl;
+  const privateFeed = isPrivateFeedUrl(feedUrl);
+  const errors = [];
+  let rssError = null;
+  try {
+    const { text, viaProxy } = await fetchFeedText(feedUrl, {
+      proxyTemplate: settings.feedProxyUrl,
+    });
+    const { show, episode } = parseLatestRss(text, feedUrl);
+    if (episode) {
+      const merged = { ...sub, ...Object.fromEntries(Object.entries(show).filter(([, v]) => v !== '' && v !== null && !(Array.isArray(v) && !v.length))) };
+      if (sub.funding && !merged.funding) merged.funding = sub.funding;
+      if (sub.feedId) merged.feedId = sub.feedId;
+      if (sub.itunesId) merged.itunesId = sub.itunesId;
+      const metadataChanged = persistShowMetadata(merged, feedUrl, { deferSave: true });
+      // The full episode list may now be stale; show pages refetch it
+      // on demand instead of serving the pre-refresh cache.
+      episodeCache.delete(feedUrl);
+      return {
+        show: merged,
+        episode,
+        source: viaProxy ? 'RSS feed (via your proxy)' : 'RSS feed',
+        metadataChanged,
+      };
+    }
+    rssError = new Error('Feed contained no episodes.');
+    errors.push(`RSS: ${rssError.message}`);
+  } catch (e) {
+    rssError = e;
+    errors.push(`RSS: ${e.message}`);
+  }
+
+  if (privateFeed) {
+    throw Object.assign(
+      new Error(`Private feed could not be read. (${rssError ? rssError.message : 'Feed contained no episodes.'})`,
+        { cause: rssError || undefined }),
+      { kind: 'private-feed', rssError },
+    );
+  }
+  if (!robot.blocked) {
+    try {
+      const episodes = await robot.episodes(sub.feedId || sub.podcastGuid || feedUrl, sub, 1);
+      if (episodes.length) {
+        return { show: sub, episode: episodes[0], source: 'Podcast Robot', metadataChanged: false };
+      }
+      errors.push('Podcast Robot: no episodes returned');
+    } catch (e) {
+      errors.push(`Podcast Robot: ${e.message}`);
+    }
+  }
+  if (piConfigured()) {
+    try {
+      const episodes = await piClient().episodesByFeedUrl(feedUrl, sub, 1);
+      if (episodes.length) {
+        return { show: sub, episode: episodes[0], source: 'Podcast Index', metadataChanged: false };
+      }
+      errors.push('Podcast Index: no episodes returned');
+    } catch (e) {
+      errors.push(`Podcast Index: ${e.message}`);
+    }
+  }
+  try {
+    const { track, episodes, itunesId } = await appleEpisodes(sub);
+    const appleShow = track ? normalizeShow(track) : null;
+    const merged = { ...sub, itunesId };
+    if (appleShow) {
+      for (const field of ['author', 'image', 'description', 'link', 'categories']) {
+        if (!merged[field] && appleShow[field]) merged[field] = appleShow[field];
+      }
+      if (!merged.title || merged.title === feedUrl) merged.title = appleShow.title;
+    }
+    const metadataChanged = persistShowMetadata(merged, feedUrl, { deferSave: true });
+    return { show: merged, episode: episodes[0], source: 'Apple Podcasts', metadataChanged };
+  } catch (appleErr) {
+    errors.push(`Apple Podcasts: ${appleErr.message}`);
+    throw Object.assign(
+      new Error(`Episodes unavailable. ${errors.join(' ')}`, { cause: appleErr }),
+      { kind: 'unavailable', rssError },
+    );
+  }
 }
 
 let refreshing = false;
@@ -3095,9 +3247,21 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
     }
     return false;
   }
-  const targets = onlyFeed
+  const allTargets = onlyFeed
     ? subscriptions.filter((s) => s.feedUrl === onlyFeed)
     : [...subscriptions];
+  if (!allTargets.length) return false;
+  // Automatic checks skip feeds checked in the last 15 minutes (the
+  // foreground/reconnect cadence); manual checks and single-feed
+  // checks (subscribe, show refresh) always run. This keeps an app
+  // relaunch or focus change from re-parsing the whole library.
+  const AUTO_CHECK_MIN_INTERVAL_MS = 15 * 60 * 1000;
+  const targets = (manual || onlyFeed)
+    ? allTargets
+    : allTargets.filter((sub) => {
+      const checkedAt = Number(feedCheckAt[normalizeFeedUrl(sub.feedUrl)] || 0);
+      return !checkedAt || Date.now() - checkedAt >= AUTO_CHECK_MIN_INTERVAL_MS;
+    });
   if (!targets.length) return false;
   refreshing = true;
   setRefreshState('latest', 'busy', {
@@ -3109,14 +3273,19 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
   let privateFailures = 0;
   let unexpected = null;
   try {
-    // Small concurrency pool for RSS; Podcast Robot calls are throttled inside.
+    // Latest-only checks, two at a time, yielding between feeds so
+    // Safari can paint/respond during a bulk refresh. No per-feed
+    // render or localStorage write: metadata/latest/check-times are
+    // persisted once at the end, then one render below.
+    let metadataChanged = false;
     const pool = [...targets];
     const worker = async () => {
       while (pool.length) {
         const sub = pool.shift();
         try {
-          const data = await loadShow(sub, { force: true });
-          const latest = data.episodes[0];
+          const data = await loadLatestEpisode(sub);
+          if (data.metadataChanged) metadataChanged = true;
+          const latest = data.episode;
           if (latest) {
             if (!latest.image && data.show?.image) latest.image = data.show.image;
             latest.image = upgradeArtworkUrl(latest.image);
@@ -3131,12 +3300,17 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
         } catch (e) {
           failures += 1;
           if (e?.kind === 'private-feed') privateFailures += 1;
+        } finally {
+          feedCheckAt[normalizeFeedUrl(sub.feedUrl)] = Date.now();
         }
+        await yieldToMainThread();
       }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all([worker(), worker()]);
     lastCheckAt = new Date().toISOString();
     LS.set('lastCheckAt', lastCheckAt);
+    LS.set('feedCheckAt', feedCheckAt);
+    if (metadataChanged) saveSubs();
     saveLatest();
   } catch (e) {
     unexpected = e;
@@ -4131,7 +4305,7 @@ async function handleAction(action, el) {
       const all = await downloadsAll();
       for (const d of all) await downloadDelete(d.key);
       subscriptions = []; progress = {}; played = new Set(); queue = [];
-      latestByFeed = {}; ackedLatest = {}; dismissedLatest = {}; lastCheckAt = null; volumeTrims = {};
+      latestByFeed = {}; ackedLatest = {}; dismissedLatest = {}; lastCheckAt = null; feedCheckAt = {}; volumeTrims = {};
       showDownloadRetention = {};
       appleLookupCache = {}; appleResolveCache = {};
       storagePersistRecord = null;

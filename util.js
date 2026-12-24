@@ -692,3 +692,181 @@ export function pickArtwork(...candidates) {
   }
   return '';
 }
+
+// ------------------------------------------------------- latest-only RSS
+// Bulk Library refresh only needs channel artwork/metadata and the
+// newest episode. DOMParser-ing a whole feed (often hundreds of items
+// with full show notes) for every subscription is the refresh hot
+// path, especially in Safari's installed-app process. This scanner
+// works on the XML string: it reads channel fields from the head of
+// the channel, finds item boundaries, compares only pubDates to pick
+// the newest item, and extracts fields from that one item. It is not
+// a general XML parser — loadShow/parseRss remain the full-fidelity
+// path for show/episode pages. CDATA and XML entities are decoded;
+// nested markup inside description/content is preserved as text for
+// the same fields parseRss would return (notesHtml is omitted: the
+// latest snapshot strips it anyway, and episode pages refetch RSS).
+function decodeXmlText(value) {
+  let text = String(value ?? '');
+  text = text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .trim();
+}
+
+function xmlTagPattern(name) {
+  return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// First <name ...>...</name> or <name .../> in xml. Returns
+// { attrs, text } with entity-decoded attribute values and text.
+function firstXmlTag(xml, names) {
+  for (const name of names) {
+    const tag = xmlTagPattern(name);
+    const re = new RegExp(`<${tag}(\\s[^>]*)?(?:/>|>([\\s\\S]*?)</${tag}\\s*>)`, 'i');
+    const match = re.exec(xml);
+    if (match) return { attrs: match[1] || '', text: decodeXmlText(match[2] || '') };
+  }
+  return null;
+}
+
+function xmlAttr(attrs, name) {
+  const re = new RegExp(`(?:^|\\s)${xmlTagPattern(name)}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const match = re.exec(String(attrs || ''));
+  return match ? decodeXmlText(match[1] ?? match[2] ?? '') : '';
+}
+
+function xmlText(xml, names) {
+  return firstXmlTag(xml, names)?.text || '';
+}
+
+function stripXmlHtml(html) {
+  return decodeXmlText(String(html || '').replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseLatestDuration(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  if (/^\d+$/.test(t)) return Number(t);
+  const parts = t.split(':').map(Number);
+  if (parts.some(Number.isNaN)) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+export function parseLatestRss(feedXml, feedUrl) {
+  const xml = String(feedXml || '');
+  if (!/<(?:rss|feed|channel)[\s>]/i.test(xml)) {
+    throw new Error('Feed is not valid XML.');
+  }
+  const channelStart = xml.search(/<channel[\s>]/i);
+  const headStart = channelStart >= 0 ? channelStart : 0;
+  const firstItemAt = xml.search(/<item[\s>]/i);
+  const head = xml.slice(headStart, firstItemAt >= 0 ? firstItemAt : xml.length);
+
+  const channelImage = xmlAttr(firstXmlTag(head, ['itunes:image'])?.attrs, 'href')
+    || xmlText(head, ['url']);
+  const fundingTag = firstXmlTag(head, ['podcast:funding']);
+  const funding = fundingTag && xmlAttr(fundingTag.attrs, 'url')
+    ? { url: xmlAttr(fundingTag.attrs, 'url'), message: fundingTag.text }
+    : null;
+  const categories = [...head.matchAll(/<itunes:category(\s[^>]*)?\/?>/gi)]
+    .map((m) => xmlAttr(m[1], 'text')).filter(Boolean);
+  const show = {
+    feedId: null,
+    podcastGuid: xmlText(head, ['podcast:guid']),
+    title: xmlText(head, ['title']) || feedUrl,
+    author: xmlText(head, ['itunes:author', 'managingEditor', 'author']),
+    feedUrl,
+    link: xmlText(head, ['link']),
+    description: stripXmlHtml(xmlText(head, ['description', 'itunes:summary'])),
+    image: channelImage,
+    language: xmlText(head, ['language']),
+    categories,
+    episodeCount: null,
+    newestEpisode: '',
+    itunesId: null,
+    explicit: /^(yes|true|explicit)$/i.test(xmlText(head, ['itunes:explicit'])),
+    funding,
+    liveItem: null,
+  };
+
+  // Pick the newest item by pubDate without extracting every field
+  // from every item. Items without a usable date keep feed order
+  // (feeds are conventionally newest-first).
+  let best = null;
+  let bestTime = -Infinity;
+  let itemCount = 0;
+  for (const match of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item\s*>/gi)) {
+    itemCount += 1;
+    const itemXml = match[1];
+    const pub = xmlText(itemXml, ['pubDate', 'dc:date']);
+    const time = pub ? Date.parse(pub) : NaN;
+    const score = Number.isFinite(time) ? time : -Infinity;
+    if (!best || score > bestTime) {
+      best = { xml: itemXml, pub, time };
+      bestTime = score;
+    }
+  }
+  if (!best) return { show, episode: null, itemCount: 0 };
+
+  const item = best.xml;
+  const enclosure = firstXmlTag(item, ['enclosure']);
+  const chaptersTag = firstXmlTag(item, ['podcast:chapters']);
+  const transcripts = [...item.matchAll(/<podcast:transcript(\s[^>]*)?\/?>/gi)]
+    .map((m) => ({
+      url: xmlAttr(m[1], 'url'),
+      type: xmlAttr(m[1], 'type'),
+      language: xmlAttr(m[1], 'language'),
+    }))
+    .filter((t) => t.url);
+  const soundbites = [...item.matchAll(/<podcast:soundbite(\s[^>]*)?(?:\/>|>([\s\S]*?)<\/podcast:soundbite\s*>)/gi)]
+    .map((m) => ({
+      start: Number(xmlAttr(m[1], 'startTime')),
+      duration: Number(xmlAttr(m[1], 'duration')),
+      title: decodeXmlText(m[2] || ''),
+    }))
+    .filter((s) => Number.isFinite(s.start));
+  const persons = [...item.matchAll(/<podcast:person(\s[^>]*)?(?:\/>|>([\s\S]*?)<\/podcast:person\s*>)/gi)]
+    .map((m) => ({
+      name: decodeXmlText(m[2] || ''),
+      role: xmlAttr(m[1], 'role'),
+      href: xmlAttr(m[1], 'href'),
+      img: xmlAttr(m[1], 'img'),
+    }))
+    .filter((p) => p.name);
+  const episode = {
+    episodeId: null,
+    guid: xmlText(item, ['guid']),
+    title: xmlText(item, ['title']) || 'Untitled episode',
+    feedUrl,
+    published: Number.isFinite(best.time) ? new Date(best.time).toISOString() : '',
+    durationSec: parseLatestDuration(xmlText(item, ['itunes:duration'])),
+    description: xmlText(item, ['description', 'itunes:summary']),
+    audioUrl: xmlAttr(enclosure?.attrs, 'url'),
+    audioType: xmlAttr(enclosure?.attrs, 'type'),
+    link: xmlText(item, ['link']),
+    image: xmlAttr(firstXmlTag(item, ['itunes:image'])?.attrs, 'href') || channelImage,
+    episodeNumber: Number(xmlText(item, ['itunes:episode'])) || null,
+    persons,
+    chaptersUrl: xmlAttr(chaptersTag?.attrs, 'url'),
+    transcripts,
+    soundbites,
+  };
+  show.episodeCount = itemCount;
+  show.newestEpisode = episode.published;
+  return { show, episode, itemCount };
+}
