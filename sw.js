@@ -10,11 +10,12 @@
 // streams. The fetch handler below runtime-caches it after first use,
 // so repeat HLS playback still works offline-shell permitting.
 //
-// The worker cannot read localStorage, so the app mirrors subscriptions and
-// latest-episode state into IndexedDB ('kv' store). Background check results
-// are written to kv/inbox for the app to pick up on next open.
+// The worker cannot read localStorage, so the app mirrors subscriptions,
+// latest-episode state, and the optional feed-proxy template into
+// IndexedDB ('kv' store). Background check results are written to
+// kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v26';
+const CACHE = 'podcast-player-shell-v27';
 const SHELL = [
   './',
   'index.html',
@@ -193,8 +194,8 @@ function episodeKeyOf(ep) {
 // open, which resolves the id and then uses the same lookup.
 // Private/member feeds (credential in the URL) must never be
 // substituted with a public directory listing, and their address
-// must never leave the device except to the feed host itself
-// (the direct fetch in checkForNewEpisodes). Compact copy of
+// must never leave the device except to the feed host itself and,
+// on direct-fetch failure, the user's own proxy. Compact copy of
 // isPrivateFeedUrl in util.js — keep the two in sync.
 function isPrivateFeedUrl(feedUrl) {
   let url;
@@ -213,6 +214,63 @@ function isPrivateFeedUrl(feedUrl) {
     if (words.has(parts.join('')) || parts.some((w) => words.has(w))) return true;
   }
   return false;
+}
+
+// Optional bring-your-own feed proxy, mirrored from Settings ->
+// Advanced into kv/feedProxyUrl. Same rule as the app: direct fetch
+// first; the user's proxy is tried only on a network/CORS/timeout
+// failure, never after an HTTP response from the feed host. A private
+// feed address therefore reaches only the feed host and the user's
+// own proxy — never Apple (see isPrivateFeedUrl guard below).
+// Compact copies of validateProxyTemplate/buildProxyUrl in util.js —
+// keep the validation rules in sync.
+function buildProxyUrl(template, feedUrl) {
+  return String(template || '').split('{url}').join(encodeURIComponent(String(feedUrl || '')));
+}
+
+function validProxyTemplate(template) {
+  const value = String(template || '').trim();
+  if (!value || !value.includes('{url}')) return '';
+  let parsed;
+  try {
+    parsed = new URL(buildProxyUrl(value, 'https://example.com/feed.xml?probe=1'));
+  } catch {
+    return '';
+  }
+  if (parsed.username || parsed.password) return '';
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const local = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) return '';
+  return value;
+}
+
+async function fetchFeedTextAttempt(url) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return null; // HTTP response is authoritative: no proxy retry
+    return await res.text();
+  } catch {
+    return undefined; // network/CORS/timeout: proxy fallback may help
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchFeedText(feedUrl, proxyTemplate) {
+  const direct = await fetchFeedTextAttempt(feedUrl);
+  if (direct !== undefined) return direct;
+  const template = validProxyTemplate(proxyTemplate);
+  if (!template) return null;
+  const viaProxy = await fetchFeedTextAttempt(buildProxyUrl(template, feedUrl));
+  return viaProxy === undefined ? null : viaProxy;
 }
 
 async function appleLatestEpisode(sub) {
@@ -245,20 +303,18 @@ async function checkForNewEpisodes() {
   const subscriptions = (await kvGet('subscriptions').catch(() => null)) || [];
   if (!subscriptions.length) return { checked: 0, newEpisodes: [] };
   const latest = (await kvGet('latest').catch(() => null)) || {};
+  const feedProxyUrl = (await kvGet('feedProxyUrl').catch(() => null)) || '';
   const newEpisodes = [];
   let checked = 0;
   for (const sub of subscriptions) {
     let ep = null;
-    try {
-      const res = await fetch(sub.feedUrl, {
-        headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-      });
-      if (res.ok) {
-        ep = firstEpisode(await res.text(), sub.feedUrl, sub.image);
-        if (ep && !ep.audioUrl) ep = null;
-      }
-    } catch {
-      // CORS-blocked or offline feed: fall through to Apple lookup.
+    // Direct first; own proxy only on network/CORS/timeout failure.
+    // Null means unreadable either way: fall through to Apple lookup
+    // (public feeds only — appleLatestEpisode guards private feeds).
+    const xml = await fetchFeedText(sub.feedUrl, feedProxyUrl).catch(() => null);
+    if (xml) {
+      ep = firstEpisode(xml, sub.feedUrl, sub.image);
+      if (ep && !ep.audioUrl) ep = null;
     }
     if (!ep) {
       try {

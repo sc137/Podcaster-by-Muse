@@ -212,6 +212,149 @@ const PRIVATE_PARAM_WORDS = new Set([
   'feedtoken',
 ]);
 
+/**
+ * Bring-your-own feed proxy templates look like:
+ *   https://my-proxy.example.workers.dev/<secret>/?url={url}
+ * The {url} placeholder is replaced with the URI-encoded feed URL.
+ * A template may therefore contain a secret path/query value and
+ * must be treated as a credential by callers (device-only storage,
+ * excluded from backups, never logged or toasted).
+ */
+export function buildProxyUrl(template, feedUrl) {
+  return String(template || '').split('{url}').join(encodeURIComponent(String(feedUrl || '')));
+}
+
+function isLocalHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+/**
+ * Validate a proxy template without contacting it. HTTPS is required
+ * because private feed addresses are credentials; plain HTTP is only
+ * accepted for a local development proxy. Returns { ok, template }
+ * or { ok: false, error } with copy safe to show the user (it never
+ * echoes the template back).
+ */
+export function validateProxyTemplate(template) {
+  const value = String(template || '').trim();
+  if (!value) return { ok: false, error: 'Enter a feed proxy URL template, or use Clear to remove it.' };
+  if (!value.includes('{url}')) {
+    return { ok: false, error: 'The feed proxy URL must contain the {url} placeholder, for example https://my-proxy.example.workers.dev/?url={url}.' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(buildProxyUrl(value, 'https://example.com/feed.xml?probe=1'));
+  } catch {
+    return { ok: false, error: 'That feed proxy URL template is not a valid URL once {url} is replaced.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Do not put a username or password in the feed proxy URL. Use a secret path segment instead.' };
+  }
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalHostname(parsed.hostname))) {
+    return { ok: false, error: 'The feed proxy URL must use HTTPS (plain HTTP is only allowed for localhost during development).' };
+  }
+  return { ok: true, template: value };
+}
+
+export function isProxyConfigured(template) {
+  return validateProxyTemplate(template).ok;
+}
+
+const FEED_ACCEPT = 'application/rss+xml, application/xml, text/xml, */*';
+
+async function fetchFeedAttempt(url, { viaProxy, fetchImpl, timeoutMs }) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetchImpl(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      headers: { Accept: FEED_ACCEPT },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) {
+      throw Object.assign(
+        new Error(`${viaProxy ? 'Your feed proxy' : 'Feed'} returned HTTP ${res.status}.`),
+        { kind: 'http', status: res.status, viaProxy },
+      );
+    }
+    return await res.text();
+  } catch (e) {
+    if (e?.kind === 'http') throw e;
+    if (e?.name === 'AbortError') {
+      throw Object.assign(
+        new Error(viaProxy ? 'Your feed proxy timed out.' : 'Feed fetch timed out.', { cause: e }),
+        { kind: 'timeout', viaProxy },
+      );
+    }
+    throw Object.assign(
+      new Error(
+        viaProxy
+          ? 'Your feed proxy could not be reached from the browser (check its URL, secret, CORS headers, or whether you are offline).'
+          : 'Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).',
+        { cause: e },
+      ),
+      { kind: 'cors', viaProxy },
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch feed XML text, direct first. Only a network/CORS/timeout
+ * failure falls back to the user's own proxy (when configured): an
+ * HTTP response from the feed host is authoritative, and a readable
+ * public feed never transits the proxy at all. That ordering is the
+ * data-minimization rule — a private feed address goes to the user's
+ * proxy only when the browser cannot read the feed directly, and it
+ * still never goes to Podcast Robot / Podcast Index / Apple.
+ *
+ * Returns { text, viaProxy }. A proxy failure after a direct failure
+ * throws kind 'proxy' with directError/proxyError attached and a
+ * message distinguishing the two attempts. `proxyOnly` exists for
+ * Settings' Test button, which must prove the proxy path itself.
+ */
+export async function fetchFeedText(feedUrl, {
+  proxyTemplate = '',
+  proxyOnly = false,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 12000,
+} = {}) {
+  const proxy = validateProxyTemplate(proxyTemplate);
+  if (proxyOnly) {
+    if (!proxy.ok) throw Object.assign(new Error(proxy.error), { kind: 'proxy-config', viaProxy: true });
+    const text = await fetchFeedAttempt(buildProxyUrl(proxy.template, feedUrl), {
+      viaProxy: true, fetchImpl, timeoutMs,
+    });
+    return { text, viaProxy: true };
+  }
+
+  try {
+    const text = await fetchFeedAttempt(feedUrl, { viaProxy: false, fetchImpl, timeoutMs });
+    return { text, viaProxy: false };
+  } catch (directError) {
+    if (!proxy.ok || directError?.kind === 'http') throw directError;
+    try {
+      const text = await fetchFeedAttempt(buildProxyUrl(proxy.template, feedUrl), {
+        viaProxy: true, fetchImpl, timeoutMs,
+      });
+      return { text, viaProxy: true };
+    } catch (proxyError) {
+      throw Object.assign(
+        new Error(
+          `Direct feed fetch failed (${directError.message}) `
+          + `Your feed proxy also failed (${proxyError.message})`,
+          { cause: proxyError },
+        ),
+        { kind: 'proxy', directError, proxyError, viaProxy: true },
+      );
+    }
+  }
+}
+
 export function isPrivateFeedUrl(feedUrl) {
   let url;
   try {

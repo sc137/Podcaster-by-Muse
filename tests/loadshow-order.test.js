@@ -20,13 +20,16 @@ test('loadShow tries RSS before Robot, PI, then Apple', () => {
   assert.ok(apple > pi, 'Apple last');
 });
 
-test('fetchRss bypasses HTTP cache so stale feeds cannot hide episodes', () => {
+test('fetchRss delegates to fetchFeedText (no-store + timeout in util)', () => {
   const fetchRss = app.slice(app.indexOf('async function fetchRss'), app.indexOf('const episodeCache'));
-  assert.match(fetchRss, /cache: 'no-store'/);
-  assert.match(fetchRss, /AbortController/); // hanging hosts fail fast to fallbacks
+  assert.match(fetchRss, /fetchFeedText\(feedUrl/);
+  assert.match(fetchRss, /proxyTemplate: settings\.feedProxyUrl/);
+  const util = readFileSync(new URL('../util.js', import.meta.url), 'utf8');
+  assert.match(util, /cache: 'no-store'/);
+  assert.match(util, /AbortController/); // hanging hosts fail fast to fallbacks
 });
 
 test('fallback results carry rssError so the UI can explain missing extras', () => {
   assert.match(loadShow, /source: 'Podcast Robot', rssError \}/);
-  assert.match(loadShow, /source: 'RSS feed', rssError: null/);
+  assert.match(loadShow, /source: viaProxy \? 'RSS feed \(via your proxy\)' : 'RSS feed', rssError: null/);
 });

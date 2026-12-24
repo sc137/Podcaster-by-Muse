@@ -264,10 +264,12 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
   margin: 0 0 12px; padding: 0;
   background: transparent; border: 0; border-radius: 0;
 }
-/* Settings Advanced disclosure (Podcast Index API key), below Topics */
+/* Settings Advanced disclosure (Podcast Index API key + feed proxy) */
 .settings-disclosure { padding-bottom: 4px; }
 .settings-disclosure summary { gap: 6px; }
 .settings-disclosure .actions { margin-bottom: 12px; }
+.settings-disclosure hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
+.settings-disclosure code { overflow-wrap: anywhere; }
 .queue { text-align: left; margin-top: 24px; }
 .queue h3 { margin: 0 0 6px; }
 

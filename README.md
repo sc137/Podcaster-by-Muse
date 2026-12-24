@@ -155,9 +155,10 @@ of your subscriptions.
 - **One show at a time:** Settings → Add by RSS feed URL accepts any
   podcast feed address.
 - **Full backup:** Settings can also export/import a JSON backup of your
-  local data (subscriptions, progress, settings; downloaded audio and
-  your Podcast Index key are not included) — handy for moving between
-  devices, since there is no account sync.
+  local data (subscriptions, progress, settings; downloaded audio,
+  your Podcast Index key, and your feed proxy template are not
+  included) — handy for moving between devices, since there is no
+  account sync.
 
 ## Private (member) feeds
 
@@ -170,18 +171,68 @@ as a credential:
 - **It is never sent to Podcast Robot, Podcast Index, or Apple
   Podcasts** — not for episode lists, metadata, search ranking hints,
   or background checks. Whoever holds that address can read your paid
-  feed, so it only ever goes directly to the feed host itself, and
-  otherwise stays in your subscriptions, OPML export, and JSON backup
-  on your device.
+  feed, so it only ever goes directly to the feed host itself, plus
+  your own feed proxy if you configure one (below) — and otherwise
+  stays in your subscriptions, OPML export, and JSON backup on your
+  device.
 - The trade-off: if the private feed's host does not allow browsers to
   read it directly (CORS — Memberful, for example, does not), episodes
   cannot load in Podcaster, and there is no directory fallback to
   rescue them, by design. The app says so plainly instead of leaking
-  the address to find out. Use the show's public feed here, keep the
-  private feed in an app that fetches server-side, or wait for a
-  possible future extension/proxy option.
+  the address to find out.
 - Importing an OPML file or adding a feed by URL warns you when
   private feeds are detected.
+
+### Your own feed proxy (Advanced, optional)
+
+If you want private (or other CORS-blocked) feeds to load on your
+phone, you can run a tiny proxy that you control — for example a
+free [Cloudflare Worker](https://workers.cloudflare.com/). A secure
+sample is in [`examples/cloudflare-worker.js`](examples/cloudflare-worker.js).
+Setup takes a few minutes:
+
+1. **Cloudflare dashboard → Workers & Pages → Create → Worker.**
+   Paste in `examples/cloudflare-worker.js` and deploy. (The free
+   plan's daily request allowance is far more than a personal podcast
+   player needs; check current limits in your dashboard.)
+2. **Worker → Settings → Variables and Secrets:** add a secret named
+   `PROXY_SECRET` with a long random value. Optionally add
+   `ALLOWED_ORIGIN` if you self-host Podcaster somewhere other than
+   `https://sc137.github.io`.
+3. **Edit `ALLOWED_HOSTS`** in the Worker to the feed hosts you need
+   (the sample allows Memberful private feeds plus the public test
+   feed host). Keep this list narrow.
+4. **In Podcaster:** Settings → Advanced → **Feed proxy URL**, paste
+   a template with `{url}` where the feed address belongs, using
+   your secret as a path segment:
+
+   ```
+   https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/PROXY_SECRET/?url={url}
+   ```
+
+   Tap **Test feed proxy** (it fetches one public feed through the
+   proxy only), then **Save feed proxy**.
+
+How it behaves, and the security notes that matter:
+
+- **Direct first, always.** Feeds load straight from the host when
+  the browser is allowed to read them. Your proxy is tried only
+  after a direct CORS/network failure, so a private feed address
+  transits your Worker only when needed — and it still never goes
+  to Podcast Robot, Podcast Index, or Apple Podcasts.
+- **The template is a credential.** Anyone who holds the full proxy
+  URL, secret included, can fetch allowlisted feeds through your
+  Worker. The sample Worker requires the secret, only proxies GET
+  requests to allowlisted HTTPS hosts, forwards no cookies or auth
+  headers, and marks responses `no-store`. Podcaster stores the
+  template only on your device, masks it in Settings, and excludes
+  it from JSON backups. Rotate `PROXY_SECRET` if it ever leaks.
+- **Your token transits your Worker.** That is the point — it is
+  your infrastructure instead of a third-party proxy — but be aware
+  Cloudflare processes the request, and the Worker code deliberately
+  never logs the target URL.
+- Background new-episode checks (Chromium) use the same
+  direct-then-proxy rule.
 
 ## Privacy
 
@@ -194,9 +245,12 @@ as a credential:
   shows sent as ranking hints — private feed addresses are never
   included; it stores nothing), each show's own RSS feed and audio
   host for episodes and playback, and Podcast Index or the Apple
-  Podcasts directory as fallbacks for public feeds only.
+  Podcasts directory as fallbacks for public feeds only. If you
+  configure your own feed proxy, a feed address goes there only after
+  a direct fetch fails.
 - Your Podcast Index key and secret never leave the device except in
-  requests to Podcast Index itself.
+  requests to Podcast Index itself. Your feed proxy template never
+  leaves the device except in requests to your own proxy.
 
 One honest caveat: because data lives in the browser, clearing site
 data (or a browser evicting storage under pressure) can remove it.
@@ -208,8 +262,9 @@ safeguards.
 - Some feed hosts don't allow browsers to read their RSS directly. When
   that happens, episode lists come from Podcast Robot (or the fallbacks
   above) and the app says so; full show notes, chapters, and transcripts
-  may be unavailable for those shows, and downloads from some audio
-  hosts may be blocked (streaming usually still works).
+  may be unavailable for those shows unless you configure your own
+  feed proxy (Advanced), and downloads from some audio hosts may be
+  blocked (streaming usually still works).
 - Data is per browser and per device. Use OPML or JSON export/import to
   move between devices.
 
@@ -286,6 +341,7 @@ data untouched) if a mixed old/new shell ever fails to boot.
 | `sw.js` | Service worker: shell cache + background new-episode checks |
 | `manifest.webmanifest`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`, `icon.svg`, `icon-maskable.svg` | Installability and icons |
 | `examples/sample.opml` | Sample import file (four tech shows) |
+| `examples/cloudflare-worker.js` | Sample bring-your-own feed proxy (Cloudflare Worker) for CORS-blocked/private feeds |
 | `tests/` | `node --test` suites |
 | `.github/workflows/pages.yml` | GitHub Pages deployment |
 

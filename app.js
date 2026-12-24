@@ -22,7 +22,10 @@
 //   4. Apple Podcasts search/lookup API (CORS-enabled) for search and,
 //      when RSS is CORS-blocked, episode lists. Apple episodes lack the
 //      RSS-only extras; the UI says so when this fallback serves a list.
-// This app is static files only: no server, no proxy, no push backend.
+// This app is static files only: no server of its own and no push
+// backend. Advanced settings optionally accept the user's OWN feed
+// proxy (e.g. a personal Cloudflare Worker) as a CORS fallback; see
+// fetchFeedText in util.js for the direct-first privacy ordering.
 
 import { parseOPML, generateOPML, mergeSubscriptions, normalizeFeedUrl } from './opml.js';
 import { findAppleMatch, appleIdOf, mapAppleLookup, isCacheFresh } from './apple.js';
@@ -32,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, isPrivateFeedUrl } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.9.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -72,6 +75,10 @@ let settings = Object.assign({
   carSkip: true,
   piApiKey: '',
   piApiSecret: '',
+  // Optional bring-your-own CORS proxy URL template ({url} placeholder).
+  // May contain a secret path segment: device-only, excluded from
+  // JSON backups, never logged/toasted. See Settings -> Advanced.
+  feedProxyUrl: '',
   onboarded: false,
 }, LS.get('settings', {}));
 let progress = LS.get('progress', {});       // episodeKey -> {pos, dur, updatedAt, ep, show}
@@ -83,7 +90,7 @@ let lastCheckAt = LS.get('lastCheckAt', null);
 let volumeTrims = LS.get('volumeTrims', {}); // normalized feedUrl -> trim dB (-6..+6)
 
 const saveSubs = () => { LS.set('subscriptions', subscriptions); mirrorToIdb(); };
-const saveSettings = () => LS.set('settings', settings);
+const saveSettings = () => { LS.set('settings', settings); mirrorToIdb(); };
 const saveProgress = () => LS.set('progress', progress);
 const savePlayed = () => LS.set('played', [...played]);
 const saveQueue = () => LS.set('queue', queue);
@@ -230,6 +237,11 @@ function prefs() {
 // latches shut for the session if this origin is ever rejected (403),
 // so every caller can simply fall through to the next source.
 const robot = createRobotClient({ prefs: () => prefs(), appVersion: APP_VERSION });
+
+// --------------------------- feed proxy (optional, user's own)
+function proxyConfigured() {
+  return isProxyConfigured(settings.feedProxyUrl);
+}
 
 // --------------------------------- Podcast Index (optional own key)
 function piConfigured() {
@@ -574,32 +586,21 @@ function parseRss(xmlText, feedUrl) {
 }
 
 /**
- * Fetch + parse a feed directly from the browser.
- * cache: 'no-store' — feed hosts like GitHub Pages send max-age=600, and
- * the HTTP cache must not serve a stale feed (hiding a just-published
- * episode) for up to 10 minutes. A timeout keeps a hanging feed host
- * from delaying the Robot/PI/Apple fallbacks in loadShow.
+ * Fetch + parse a feed. Direct first, always: a readable public feed
+ * never transits the user's proxy, and a private feed address reaches
+ * that proxy only when the browser cannot read the feed directly
+ * (CORS/network/timeout) and the user configured one in Advanced.
+ * cache: 'no-store' — feed hosts like GitHub Pages send max-age=600,
+ * and the HTTP cache must not serve a stale feed (hiding a
+ * just-published episode) for up to 10 minutes. Each attempt has its
+ * own timeout so a hanging host/proxy cannot delay fallbacks forever.
+ * Returns parseRss output plus viaProxy for accurate source labels.
  */
 async function fetchRss(feedUrl) {
-  let res;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
-  try {
-    res = await fetch(feedUrl, {
-      cache: 'no-store',
-      headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-  } catch (e) {
-    if (e?.name === 'AbortError') {
-      throw Object.assign(new Error('Feed fetch timed out.', { cause: e }), { kind: 'timeout' });
-    }
-    throw Object.assign(new Error('Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).', { cause: e }), { kind: 'cors' });
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (!res.ok) throw new Error(`Feed returned HTTP ${res.status}.`);
-  return parseRss(await res.text(), feedUrl);
+  const { text, viaProxy } = await fetchFeedText(feedUrl, {
+    proxyTemplate: settings.feedProxyUrl,
+  });
+  return { ...parseRss(text, feedUrl), viaProxy };
 }
 
 const episodeCache = new Map(); // feedUrl -> {show, episodes, source, rssError}
@@ -626,16 +627,19 @@ const robotEnrichAttempted = new Set();
 
 /**
  * Episodes for a show, in fallback order:
- *   1. Direct RSS (freshest — a just-published episode is in the feed
- *      before any directory crawls it — and richest: full notes,
- *      chapters, transcripts, persons)
+ *   1. RSS, direct first (freshest — a just-published episode is in
+ *      the feed before any directory crawls it — and richest: full
+ *      notes, chapters, transcripts, persons). On a CORS/network
+ *      failure only, fetchRss retries through the user's own proxy
+ *      when one is configured in Advanced.
  *   2. Podcast Robot (keyless; covers CORS-blocked feeds. Skipped
  *      instantly once an Origin rejection is seen for this session)
  *   3. Podcast Index API episodes (only when the user configured a key)
  *   4. Apple Podcasts lookup (CORS-enabled; no RSS-only extras)
  * Private/member feeds (isPrivateFeedUrl) skip every directory
- * fallback: their URL is a credential and is only ever fetched
- * directly from the feed host.
+ * fallback: their URL is a credential and only ever goes to the
+ * feed host itself, plus the user's own proxy when direct fetching
+ * fails and they configured one.
  * Search/trending/live remain Robot-first; only episode lists are
  * RSS-first, because directories lag the feed (observed 2026-12-24:
  * Robot's latest episode was 4 days behind the feed).
@@ -649,21 +653,21 @@ async function loadShow(showHint, { force = false } = {}) {
   const feedUrl = showHint.feedUrl;
   if (!force && episodeCache.has(feedUrl)) return episodeCache.get(feedUrl);
   // Private/member feed: the URL is a credential. Only the feed host
-  // itself may ever see it — no Robot/PI/Apple fallback, no directory
-  // enrichment, even if that means no episodes when CORS blocks us.
+  // itself (and the user's own proxy, as a direct-fetch fallback) may
+  // ever see it — no Robot/PI/Apple fallback, no directory enrichment.
   const privateFeed = isPrivateFeedUrl(feedUrl);
   const errors = [];
 
-  // 1. Direct RSS.
+  // 1. RSS, direct first (own proxy only on CORS/network failure).
   let rssError = null;
   try {
-    const { show, episodes } = await fetchRss(feedUrl);
+    const { show, episodes, viaProxy } = await fetchRss(feedUrl);
     if (episodes.length) {
       const merged = { ...showHint, ...Object.fromEntries(Object.entries(show).filter(([, v]) => v !== '' && v !== null && !(Array.isArray(v) && !v.length))) };
       if (showHint.funding && !merged.funding) merged.funding = showHint.funding;
       if (showHint.feedId) merged.feedId = showHint.feedId;
       if (showHint.itunesId) merged.itunesId = showHint.itunesId;
-      const result = { show: merged, episodes, source: 'RSS feed', rssError: null };
+      const result = { show: merged, episodes, source: viaProxy ? 'RSS feed (via your proxy)' : 'RSS feed', rssError: null };
       episodeCache.set(feedUrl, result);
       // Fill directory-only gaps (feedId, funding, itunesId, ...) from
       // Robot in the background — never delay the episode list for
@@ -694,20 +698,23 @@ async function loadShow(showHint, { force = false } = {}) {
   }
 
   if (privateFeed) {
+    const proxyNote = proxyConfigured()
+      ? 'Your feed proxy was tried after the direct fetch failed; check its URL template, secret, and host allowlist in Settings → Advanced. '
+        + 'The private address went only to your proxy — it was not sent to Podcast Robot, Podcast Index, or Apple Podcasts.'
+      : 'For your privacy, the private feed address was not sent to Podcast Robot, Podcast Index, or Apple Podcasts — '
+        + 'whoever holds that address can read the paid feed. Options: add your own feed proxy in Settings → Advanced '
+        + '(for example a free Cloudflare Worker you control), subscribe to the public version of this show instead, '
+        + 'or keep this feed in an app that can fetch it server-side.';
     throw Object.assign(
       new Error(
         'This is a private (member) feed, and its host does not allow browsers to read it directly (CORS), '
-        + 'so episodes cannot load here. For your privacy, the private feed address was not sent to '
-        + 'Podcast Robot, Podcast Index, or Apple Podcasts — whoever holds that address can read the paid feed. '
-        + 'Options: subscribe to the public version of this show instead, keep this feed in an app that can '
-        + 'fetch it server-side, or wait for a future browser-extension/proxy option. '
+        + `so episodes cannot load here. ${proxyNote} `
         + `(${rssError ? rssError.message : 'Feed contained no episodes.'})`,
         { cause: rssError || undefined },
       ),
       { kind: 'private-feed', rssError },
     );
   }
-
   // 2. Podcast Robot (keyless). Covers CORS-blocked feeds; its episode
   // descriptions are truncated, so the episode page still prefers RSS
   // notes/extras whenever the feed itself loads (see loadEpisodeNotes).
@@ -1840,7 +1847,9 @@ function showView() {
     ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
     ${error ? `<div class="notice warn"><h3>Episodes unavailable</h3><p style="margin:0">${esc(error)}</p>
       <p class="small" style="margin-bottom:0">${isPrivateFeedUrl(show.feedUrl)
-        ? 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts.'
+        ? (proxyConfigured()
+          ? 'Private feed addresses are fetched directly first and, only if that fails, through your own feed proxy. They are never sent to Podcast Robot, Podcast Index, or Apple Podcasts.'
+          : 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts. Settings → Advanced can add your own feed proxy for hosts that block browsers (CORS).')
         : 'Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.'}</p></div>` : ''}
     ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser (CORS), so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
     ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}
@@ -1868,7 +1877,7 @@ async function openShow(feedUrl) {
       saveLatest();
     }
     loadLive();
-    if (data.source !== 'RSS feed') checkShowLiveItem(data.show);
+    if (!data.source.startsWith('RSS feed')) checkShowLiveItem(data.show);
   } catch (e) {
     showState = { show: hint, data: null, error: e.message, loading: false };
   }
@@ -1908,7 +1917,7 @@ async function refreshShow() {
     }
     setRefreshState('show', 'success', { feedUrl });
     toast(`Refreshed ${data.show.title} — ${data.episodes.length} episode${data.episodes.length === 1 ? '' : 's'} via ${data.source}.`, 5000);
-    if (data.source !== 'RSS feed') checkShowLiveItem(data.show);
+    if (!data.source.startsWith('RSS feed')) checkShowLiveItem(data.show);
   } catch (e) {
     if (showState.show?.feedUrl === feedUrl && !showState.data) {
       showState = { show, data: null, error: e.message, loading: false };
@@ -1986,7 +1995,7 @@ async function loadEpisodeNotes(ep, show) {
     let rssError = data.rssError;
     // Lists from Podcast Robot / Apple lack RSS-only extras. Try the feed
     // directly for notes/chapters/transcript/persons before settling.
-    if (data.source !== 'RSS feed' && show?.feedUrl) {
+    if (!data.source.startsWith('RSS feed') && show?.feedUrl) {
       try {
         const rss = await fetchRss(show.feedUrl);
         const rssEp = findEp(rss.episodes);
@@ -2139,6 +2148,10 @@ function mirrorToIdb() {
     }));
     idbOp('readwrite', (store) => store.put(subs, 'subscriptions'), 'kv').catch(() => {});
     idbOp('readwrite', (store) => store.put(latestByFeed, 'latest'), 'kv').catch(() => {});
+    // The proxy template may contain a secret; it mirrors only into
+    // this device's IndexedDB so background checks can use it, and is
+    // excluded from JSON backups like the Podcast Index key.
+    idbOp('readwrite', (store) => store.put(settings.feedProxyUrl || '', 'feedProxyUrl'), 'kv').catch(() => {});
   }, 250);
 }
 
@@ -2341,13 +2354,15 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
   if (manual) {
     if (outcome === 'error') {
       toast(privateFailures && privateFailures === targets.length
-        ? 'Could not check: private feed(s) cannot be read by a browser (CORS), and their addresses were not sent to any directory.'
+        ? (proxyConfigured()
+          ? 'Could not check: private feed(s) could not be read directly or through your feed proxy, and their addresses were not sent to any directory.'
+          : 'Could not check: private feed(s) cannot be read by a browser (CORS), and their addresses were not sent to any directory. Settings → Advanced can add your own feed proxy.')
         : targets.length === 1
           ? 'Could not check that show. Its feed could not be read from the browser.'
           : `Could not check ${targets.length} shows. No feeds could be read from the browser.`,
       7000, { error: true });
     } else if (outcome === 'partial') {
-      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.${privateFailures ? ` ${privateFailures} private feed${privateFailures === 1 ? '' : 's'} cannot be read by a browser (CORS) and ${privateFailures === 1 ? 'was' : 'were'} not sent to any directory.` : ''}`, 7000, { error: true });
+      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.${privateFailures ? ` ${privateFailures} private feed${privateFailures === 1 ? '' : 's'} could not be read ${proxyConfigured() ? 'directly or through your feed proxy' : 'by a browser (CORS); Settings → Advanced can add your own feed proxy'} and ${privateFailures === 1 ? 'was' : 'were'} not sent to any directory.` : ''}`, 7000, { error: true });
     } else {
       toast(`Checked ${targets.length} show${targets.length === 1 ? '' : 's'}. ${newText}.`, 5000);
     }
@@ -2382,7 +2397,7 @@ async function importOpmlText(text, sourceName = 'OPML file') {
   const privateCount = addedEntries.filter((e) => isPrivateFeedUrl(e.feedUrl || e.xmlUrl)).length;
   toast(`Imported ${added} subscription${added === 1 ? '' : 's'} (${skipped} skipped as duplicates). Fetching show details in the background…`
     + (privateCount
-      ? ` ${privateCount} private feed${privateCount === 1 ? '' : 's'} detected: private addresses stay on this device and are never sent to directories, but hosts that block browser access (CORS) will not load episodes here.`
+      ? ` ${privateCount} private feed${privateCount === 1 ? '' : 's'} detected: private addresses are never sent to directories. ${proxyConfigured() ? 'If a host blocks browser access (CORS), your feed proxy will be tried after the direct fetch.' : 'Hosts that block browser access (CORS) will not load episodes here unless you add your own feed proxy in Settings → Advanced.'}`
       : ''), privateCount ? 9000 : 6000);
   queueEnrichment(addedEntries);
   refreshLatest().catch(() => {});
@@ -2409,8 +2424,9 @@ function exportOpml() {
 }
 
 function exportBackup() {
-  // Podcast Index credentials never leave the device in a backup file.
-  const { piApiKey, piApiSecret, ...safeSettings } = settings;
+  // Podcast Index credentials and the feed proxy template (which may
+  // contain a secret path) never leave the device in a backup file.
+  const { piApiKey, piApiSecret, feedProxyUrl, ...safeSettings } = settings;
   const backup = {
     app: 'podcaster',
     version: 1,
@@ -2442,8 +2458,9 @@ async function importBackupText(text) {
   const byUrl = new Map(backup.subscriptions.map((s) => [normalizeFeedUrl(s.feedUrl), s]));
   subscriptions = merged.map((s) => ({ ...s, ...(byUrl.get(normalizeFeedUrl(s.feedUrl)) || {}) }));
   if (backup.settings) {
-    // Never restore Podcast Index credentials from a file.
-    const { piApiKey, piApiSecret, ...restoredSettings } = backup.settings;
+    // Never restore Podcast Index credentials or a feed proxy
+    // template from a file.
+    const { piApiKey, piApiSecret, feedProxyUrl, ...restoredSettings } = backup.settings;
     settings = { ...settings, ...restoredSettings };
   }
   if (backup.progress) progress = { ...backup.progress, ...progress };
@@ -2606,9 +2623,8 @@ function onboardingView() {
         <button class="btn primary big" data-action="onboard-finish">Start discovering</button>
       </div>
       <p class="hint">Optional, for later: Settings has an Advanced
-      disclosure below Your Data for your own free Podcast Index API key.
-      It is only a backup if Podcast Robot is ever unavailable — most
-      people never need it.</p>
+      disclosure below Your Data for your own free Podcast Index API key
+      and your own feed proxy. Most people never need either.</p>
       <div class="actions onboard-actions">
         <button class="btn big" data-action="onboard-finish-settings">Open Settings</button>
       </div>
@@ -2687,7 +2703,7 @@ function settingsView() {
     </div>
 
     <details class="trim-disclosure settings-disclosure" data-disclosure-key="podcast-index-key">
-      <summary>Advanced · Podcast Index API key · <span class="muted">${piConfigured() ? 'configured' : 'not set'}</span></summary>
+      <summary>Advanced · Podcast Index API key · <span class="muted">${piConfigured() ? 'configured' : 'not set'}</span> · Feed proxy · <span class="muted">${proxyConfigured() ? 'configured' : 'not set'}</span></summary>
       <p class="muted small"><strong>Optional: your own Podcast Index API key.</strong>
         Search, trending, and episode lists already work with no key, via
         Podcast Robot. A personal key is only a backup: if Podcast Robot is
@@ -2710,6 +2726,37 @@ function settingsView() {
         <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
         <button class="btn" data-action="clear-pi">Clear</button>
       </div>
+      <hr>
+      <p class="muted small"><strong>Optional: your own feed proxy.</strong>
+        Some feed hosts — especially private/member feeds — block
+        browsers from reading RSS directly (CORS). If you run your own
+        proxy (for example a free Cloudflare Worker; a secure sample is
+        in <a href="https://github.com/sc137/Podcaster-by-Muse/blob/main/examples/cloudflare-worker.js" target="_blank" rel="noopener noreferrer">examples/cloudflare-worker.js</a>),
+        paste its URL template here with <code>{url}</code> where the
+        feed address belongs, for example
+        <code>https://my-proxy.example.workers.dev/SECRET/?url={url}</code>.
+        Feeds are always fetched directly first; your proxy is tried
+        only when the direct fetch fails, so a private feed address
+        goes to your proxy only when needed — and still never to
+        Podcast Robot, Podcast Index, or Apple Podcasts. Treat this
+        template as a credential if it contains a secret: it is stored
+        only on this device, masked below, and excluded from JSON
+        backups. Status: ${proxyConfigured() ? 'configured' : 'not configured (not needed for most shows)'}.</p>
+      <div class="field">
+        <label for="feedProxyUrlInput">Feed proxy URL (optional)</label>
+        <div class="searchbar">
+          <input type="password" id="feedProxyUrlInput" autocomplete="off" autocapitalize="off" spellcheck="false"
+            placeholder="https://my-proxy.example.workers.dev/SECRET/?url={url}"
+            value="${esc(settings.feedProxyUrl || '')}">
+          <button class="btn" type="button" data-action="toggle-proxy-visibility" aria-pressed="false">Show</button>
+        </div>
+        <p class="hint">Must contain {url} and use HTTPS (localhost HTTP is allowed for development). Test fetches one public feed through the proxy only; it does not save the template.</p>
+      </div>
+      <div class="actions">
+        <button class="btn primary" data-action="save-proxy">Save feed proxy</button>
+        <button class="btn" data-action="test-proxy">Test feed proxy</button>
+        <button class="btn" data-action="clear-proxy">Clear</button>
+      </div>
     </details>
 
     <h2>About</h2>
@@ -2729,8 +2776,8 @@ function settingsView() {
       <button class="btn" data-action="run-setup">Run setup again</button>
     </div>
     <p class="hint">Run setup again reopens the welcome setup (your current topics are prefilled).</p>
-    <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads and Podcast Index key are kept.</p>
-    <p class="muted">Static PWA — no server of its own. Search, trending, live shows, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come directly from each show's RSS feed when the feed host allows browser access, then from Podcast Robot, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
+    <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads, Podcast Index key and feed proxy are kept.</p>
+    <p class="muted">Static PWA — no server of its own. Search, trending, live shows, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come directly from each show's RSS feed when the feed host allows browser access (or through your own feed proxy, when configured above, after a direct fetch fails), then from Podcast Robot, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) and no proxy is configured — those public shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
 // ------------------------------------------------------------------ render
@@ -3067,6 +3114,71 @@ async function handleAction(action, el) {
       render();
       break;
     }
+    case 'toggle-proxy-visibility': {
+      const input = $('#feedProxyUrlInput');
+      if (input) {
+        const reveal = input.type === 'password';
+        input.type = reveal ? 'text' : 'password';
+        el.textContent = reveal ? 'Hide' : 'Show';
+        el.setAttribute('aria-pressed', String(reveal));
+        input.focus();
+      }
+      break;
+    }
+    case 'save-proxy': {
+      const input = $('#feedProxyUrlInput');
+      const validation = validateProxyTemplate(input?.value);
+      if (!validation.ok) {
+        toast(validation.error, 7000, { error: true });
+        input?.focus();
+        break;
+      }
+      settings.feedProxyUrl = validation.template;
+      saveSettings(); // also mirrors to IndexedDB for background checks
+      episodeCache.clear();
+      toast('Feed proxy saved on this device. Feeds still load directly first; the proxy is only a fallback.');
+      render();
+      break;
+    }
+    case 'test-proxy': {
+      const input = $('#feedProxyUrlInput');
+      const validation = validateProxyTemplate(input?.value);
+      if (!validation.ok) {
+        toast(validation.error, 7000, { error: true });
+        input?.focus();
+        break;
+      }
+      el.disabled = true;
+      const originalLabel = el.textContent;
+      el.textContent = 'Testing…';
+      toast('Testing your feed proxy with one public feed…');
+      try {
+        const { text } = await fetchFeedText(FEATURED_SHOW.feedUrl, {
+          proxyTemplate: validation.template,
+          proxyOnly: true,
+        });
+        if (!/<(?:rss|feed)[\s>]/i.test(text)) {
+          throw new Error('the proxy responded, but not with a podcast feed');
+        }
+        toast('Feed proxy test succeeded. Save it to use it as a fallback.', 6000);
+      } catch (e) {
+        toast(`Feed proxy test failed: ${e.message}`, 8000, { error: true });
+      } finally {
+        if (el.isConnected) {
+          el.disabled = false;
+          el.textContent = originalLabel;
+        }
+      }
+      break;
+    }
+    case 'clear-proxy': {
+      settings.feedProxyUrl = '';
+      saveSettings(); // also clears the IndexedDB mirror
+      episodeCache.clear();
+      toast('Feed proxy cleared from this device.');
+      render();
+      break;
+    }
     case 'install-app': {
       if (installPromptEvent) {
         installPromptEvent.prompt();
@@ -3087,7 +3199,7 @@ async function handleAction(action, el) {
       settings = {
         topics: [...DEFAULT_TOPICS], skipBack: 15, skipForward: 30, speed: 1,
         autoCheck: true, backgroundCheck: true, carSkip: true,
-        piApiKey: '', piApiSecret: '', onboarded: false,
+        piApiKey: '', piApiSecret: '', feedProxyUrl: '', onboarded: false,
       };
       applyVolume();
       discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0, liveError: '', liveUpdatedAt: 0 };
@@ -3169,7 +3281,9 @@ document.addEventListener('submit', async (e) => {
     const hint = { feedUrl, title: feedUrl };
     registerShows([hint]);
     toast(isPrivateFeedUrl(feedUrl)
-      ? 'Private feed detected: its address stays on this device and will not be sent to any directory. Fetching it directly…'
+      ? (proxyConfigured()
+        ? 'Private feed detected: its address will not be sent to any directory. Fetching directly first, then through your feed proxy if needed…'
+        : 'Private feed detected: its address stays on this device and will not be sent to any directory. Fetching it directly…')
       : 'Fetching feed…', isPrivateFeedUrl(feedUrl) ? 7000 : undefined);
     try {
       const data = await loadShow(hint, { force: true });
