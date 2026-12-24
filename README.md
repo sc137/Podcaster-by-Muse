@@ -222,9 +222,15 @@ Bump all three together, then push:
 2. `version` in `package.json` (a test enforces that these match)
 3. The cache name in `sw.js` (e.g. `podcast-player-shell-v9`)
 
-The app checks for updates on launch and foreground, so installed
-copies pick up new versions on their own; Settings → About shows the
-current version and has a Check for updates button.
+The app checks for updates on launch, foreground, focus, reconnect,
+and hourly while open, so installed copies pick up new versions on
+their own; Settings → About shows the current version and has a Check
+for updates button. Shell code files are fetched bypassing the HTTP
+cache (`cache: 'no-store'` in `sw.js`, `updateViaCache: 'none'` on
+registration) so a deploy is not masked by GitHub Pages' 10-minute
+HTTP caching, and an inline boot watchdog in `index.html` self-heals
+once per session (unregister worker, drop shell caches, reload; user
+data untouched) if a mixed old/new shell ever fails to boot.
 
 ### File map
 

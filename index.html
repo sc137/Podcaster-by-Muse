@@ -15,6 +15,34 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Podcasts">
 <link rel="stylesheet" href="styles.css">
+<script>
+// Boot watchdog: if app.js has not signalled a first render within 8s,
+// the shell is likely a broken mix of old/new cached files. Self-heal
+// once per session: drop the service worker + shell caches (never
+// localStorage/IndexedDB user data) and reload fresh. Online only —
+// offline, the cached shell is the only copy and must be kept.
+setTimeout(function () {
+  if (window.__appBooted || !navigator.onLine) return;
+  try {
+    if (sessionStorage.getItem('prp.bootHeal')) return;
+    sessionStorage.setItem('prp.bootHeal', '1');
+  } catch (e) { return; }
+  var jobs = [];
+  if ('serviceWorker' in navigator) {
+    jobs.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+      return Promise.all(regs.map(function (r) { return r.unregister(); }));
+    }).catch(function () {}));
+  }
+  if ('caches' in window) {
+    jobs.push(caches.keys().then(function (keys) {
+      return Promise.all(keys.filter(function (k) {
+        return k.indexOf('podcast-player-shell') === 0;
+      }).map(function (k) { return caches.delete(k); }));
+    }).catch(function () {}));
+  }
+  Promise.all(jobs).then(function () { location.reload(); });
+}, 8000);
+</script>
 </head>
 <body>
 <header class="appbar">

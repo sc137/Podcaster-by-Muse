@@ -36,7 +36,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.5';
+const APP_VERSION = '1.6.6';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2697,6 +2697,9 @@ function render() {
   }
   updatePlayerUi();
   syncRefreshUi();
+  // Boot signal for the index.html watchdog: first render completed.
+  window.__appBooted = true;
+  document.documentElement.dataset.appBooted = '1';
 }
 
 // ----------------------------------------------------------------- actions
@@ -3257,12 +3260,15 @@ async function init() {
 
   if ('serviceWorker' in navigator) {
     try {
-      const registration = await navigator.serviceWorker.register('sw.js');
+      const registration = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
       // Installed PWAs (especially iOS) may resume for days without a
       // navigation, which is when browsers normally check for a new
       // service worker. Check explicitly on launch, on return to the
-      // foreground, and on reconnect; reload once when a new worker
-      // takes control so the new shell is what actually runs.
+      // foreground, on reconnect, on focus, and hourly; reload once
+      // when a new worker takes control so the new shell is what
+      // actually runs. updateViaCache:'none' keeps sw.js itself out
+      // of the HTTP cache, so update checks always see the latest
+      // worker script.
       let reloadingForUpdate = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (reloadingForUpdate) return;
@@ -3280,6 +3286,10 @@ async function init() {
         if (document.visibilityState === 'visible') checkForUpdate();
       });
       window.addEventListener('online', checkForUpdate);
+      window.addEventListener('focus', checkForUpdate);
+      // Long-lived desktop PWA windows may stay open for days; poll
+      // hourly so a deploy lands without a relaunch.
+      setInterval(checkForUpdate, 60 * 60 * 1000);
       setupPeriodicSync();
     } catch { /* offline shell unavailable; app still works online */ }
   }

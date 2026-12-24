@@ -14,7 +14,7 @@
 // latest-episode state into IndexedDB ('kv' store). Background check results
 // are written to kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v16';
+const CACHE = 'podcast-player-shell-v17';
 const SHELL = [
   './',
   'index.html',
@@ -30,12 +30,40 @@ const SHELL = [
   'icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png',
 ];
 
+// Code/markup shell files must never come from the HTTP cache: GitHub
+// Pages serves max-age=600, so a plain fetch() can return a previous
+// deploy for up to 10 minutes and mix old/new shell files (new
+// index.html + old app.js, or vice versa), which can blank-screen an
+// installed PWA. 'no-store' neither reads nor writes the HTTP cache;
+// the Cache Storage copy below is the offline store, so the HTTP cache
+// is redundant for these files. ('reload' would also bypass on read
+// but would re-populate the HTTP cache we are trying to distrust.)
+// Icons are excluded: they change rarely and are the largest files.
+const FRESH_SHELL = new Set(SHELL.filter((f) => /\.(?:html|js|css|webmanifest)$/.test(f) || f === './'));
+const CORE_SHELL = ['./', 'index.html', 'app.js'];
+
+function shellPath(url) {
+  const scope = new URL(self.registration.scope).pathname;
+  return url.pathname.startsWith(scope) ? url.pathname.slice(scope.length) : null;
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    // Precache with cache:'reload' so install cannot bake HTTP-cached
+    // files from a previous deploy into the new shell cache. Tolerate
+    // individual failures (one 404 must not brick install), but if a
+    // core file fails, abort install so the previous worker keeps
+    // serving its intact shell instead of activating a broken one.
+    const results = await Promise.allSettled(SHELL.map(async (file) => {
+      const response = await fetch(new Request(file, { cache: 'reload' }));
+      if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
+      await cache.put(file, response);
+    }));
+    const failedCore = CORE_SHELL.filter((f) => results[SHELL.indexOf(f)].status === 'rejected');
+    if (failedCore.length) throw new Error(`core shell precache failed: ${failedCore.join(', ')}`);
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -56,7 +84,9 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   event.respondWith(
     caches.match(request, { ignoreSearch: true }).then((cached) => {
-      const network = fetch(request)
+      const path = shellPath(url);
+      const fresh = path !== null && (FRESH_SHELL.has(path) || path === '');
+      const network = fetch(request.url, fresh ? { cache: 'no-store' } : undefined)
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
@@ -66,9 +96,12 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => cached || caches.match('index.html'));
       // Network-first for the whole shell so a new deploy is what runs
-      // on the next load; cache is the offline fallback only. (The old
-      // stale-while-revalidate served the previous app.js for one extra
-      // launch, which made installed PWAs look stuck on old versions.)
+      // on the next load; cache is the offline fallback only. Code
+      // files additionally bypass the HTTP cache (see FRESH_SHELL), so
+      // "network-first" cannot quietly mean "HTTP-cache-first" for up
+      // to 10 minutes after a deploy. (The old stale-while-revalidate
+      // served the previous app.js for one extra launch, which made
+      // installed PWAs look stuck on old versions.)
       return network;
     }),
   );
