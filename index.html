@@ -59,10 +59,10 @@ setTimeout(function () {
 <main id="view" aria-live="polite"></main>
 
 <nav class="tabbar" aria-label="Main">
-  <button data-tab="library" class="tab active"><span class="tabicon">&#9776;</span>Library</button>
-  <button data-tab="discover" class="tab"><span class="tabicon">&#8981;</span>Discover</button>
-  <button data-tab="downloads" class="tab"><span class="tabicon">&#8595;</span>Downloads</button>
-  <button data-tab="settings" class="tab"><span class="tabicon">&#9881;</span>Settings</button>
+  <button data-tab="library" class="tab active"><span class="tabicon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>Library</button>
+  <button data-tab="discover" class="tab"><span class="tabicon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>Discover</button>
+  <button data-tab="downloads" class="tab"><span class="tabicon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5M5 20h14"/></svg></span>Downloads</button>
+  <button data-tab="settings" class="tab"><span class="tabicon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span>Settings</button>
 </nav>
 
 <section id="miniPlayer" class="mini hidden" aria-label="Now playing">
@@ -73,7 +73,7 @@ setTimeout(function () {
     <span class="mini-progress"><span id="miniProgressBar"></span></span>
   </button>
   <button id="miniBack" class="iconbtn" aria-label="Skip back"></button>
-  <button id="miniPlay" class="playbtn" aria-label="Play or pause">&#9654;</button>
+  <button id="miniPlay" class="playbtn" aria-label="Play or pause"><svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>
   <button id="miniFwd" class="iconbtn" aria-label="Skip forward"></button>
 </section>
 
@@ -93,11 +93,11 @@ setTimeout(function () {
       <div class="seek-times"><span id="timeNow">0:00</span><span id="timeLeft">-0:00</span></div>
     </div>
     <div class="controls">
-      <button id="prevBtn" class="iconbtn big" aria-label="Restart episode" title="Restart episode">&#9198;</button>
+      <button id="prevBtn" class="iconbtn big" aria-label="Restart episode" title="Restart episode"><svg class="transport-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5h2.4v14H5zM12.5 5v14L6.8 12zM20 5v14l-5.7-7z" fill="currentColor"/></svg></button>
       <button id="backBtn2" class="skipbtn" aria-label="Skip back"></button>
-      <button id="playBtn" class="playbtn huge" aria-label="Play or pause">&#9654;</button>
+      <button id="playBtn" class="playbtn huge" aria-label="Play or pause"><svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7z" fill="currentColor"/></svg></button>
       <button id="fwdBtn2" class="skipbtn" aria-label="Skip forward"></button>
-      <button id="nextBtn" class="iconbtn big" aria-label="Next in queue" title="Next in queue">&#9197;</button>
+      <button id="nextBtn" class="iconbtn big" aria-label="Next in queue" title="Next in queue"><svg class="transport-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16.6 5H19v14h-2.4zM11.5 5v14l5.7-7zM4 5v14l5.7-7z" fill="currentColor"/></svg></button>
     </div>
     <div class="player-options">
       <label>Speed

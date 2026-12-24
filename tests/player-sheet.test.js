@@ -80,3 +80,22 @@ test('prev/next navigate chapters when present, else restart/queue', () => {
   // Chapters file fetched directly, never with credentials/referrer.
   assert.match(app, /fetch\(url, \{ credentials: 'omit', referrerPolicy: 'no-referrer' \}\)/);
 });
+
+test('transport icons are inline SVG, not emoji-prone glyphs', () => {
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /&#9198;|&#9197;|&#9881;/);
+  assert.match(html, /id="prevBtn"[^>]*>\s*<svg class="transport-icon"/);
+  assert.match(html, /id="nextBtn"[^>]*>\s*<svg class="transport-icon"/);
+  assert.match(html, /id="playBtn"[^>]*>\s*<svg class="play-icon"/);
+  assert.match(app, /PAUSE_ICON/);
+  assert.doesNotMatch(app, /⬇/);
+});
+
+test('player sheet locks page scroll while open', () => {
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(app, /classList\.toggle\('sheet-open', open\)/);
+  assert.match(css, /html\.sheet-open, body\.sheet-open \{ overflow: hidden; \}/);
+  assert.match(css, /\.sheet \{[^}]*overscroll-behavior: contain;/s);
+});

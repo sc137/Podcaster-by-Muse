@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.10.1';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -1469,6 +1469,20 @@ function skipLabels() {
   $('#miniFwd').setAttribute('aria-label', `Skip forward ${settings.skipForward} seconds`);
 }
 
+
+// Inline SVG transport icons: ⏮/⏭/▶ glyphs render as emoji tiles on
+// iOS, so play/pause/prev/next are drawn, not typed.
+const PLAY_ICON = '<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
+const PAUSE_ICON = '<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z" fill="currentColor"/></svg>';
+let playButtonsPainted = null;
+function paintPlayButtons(playing) {
+  if (playButtonsPainted === playing) return;
+  playButtonsPainted = playing;
+  const icon = playing ? PAUSE_ICON : PLAY_ICON;
+  $('#miniPlay').innerHTML = icon;
+  $('#playBtn').innerHTML = icon;
+}
+
 let seekScrubbing = false;
 function updatePlayerUi() {
   const mini = $('#miniPlayer');
@@ -1488,8 +1502,7 @@ function updatePlayerUi() {
     ? `● LIVE · ${current.show?.title || ''}`
     : (current.show?.title || '');
   const playing = !audio.paused && !audio.ended;
-  $('#miniPlay').textContent = playing ? '❚❚' : '▶';
-  $('#playBtn').textContent = playing ? '❚❚' : '▶';
+  paintPlayButtons(playing);
   const dur = live ? 0 : (Number.isFinite(audio.duration) ? audio.duration : (current.ep.durationSec || 0));
   const pos = audio.currentTime || 0;
   $('#miniProgressBar').style.width = live ? '100%' : (dur ? `${(pos / dur) * 100}%` : '0%');
@@ -1613,7 +1626,7 @@ function episodeRow(ep, show, { showName = false } = {}) {
     formatDate(ep.published),
     ep.durationSec ? formatDuration(ep.durationSec) : '',
     prog && !played.has(key) ? `${formatTime(prog.pos)} in` : '',
-    downloadedKeys.has(key) ? `⬇ ${formatBytes(downloadedKeys.get(key))}` : '',
+    downloadedKeys.has(key) ? `↓ ${formatBytes(downloadedKeys.get(key))}` : '',
   ].filter(Boolean).join(' · ');
   return `
   <div class="row ${played.has(key) ? 'played' : ''}" data-ep-row="${esc(key)}">
@@ -1630,7 +1643,7 @@ function episodeRow(ep, show, { showName = false } = {}) {
       <button class="ep-icon" data-action="queue-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}" aria-label="Add to queue" title="Add to queue">＋</button>
       <button class="ep-icon ${downloadedKeys.has(key) ? 'on' : ''}" data-action="download-episode"
         data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
-        aria-label="${downloadedKeys.has(key) ? 'Downloaded' : 'Download for offline'}" title="Download for offline">${downloading.has(key) ? '…' : '⬇'}</button>
+        aria-label="${downloadedKeys.has(key) ? 'Downloaded' : 'Download for offline'}" title="Download for offline">${downloading.has(key) ? '…' : '↓'}</button>
     </span>
   </div>`;
 }
@@ -2006,7 +2019,7 @@ function showView() {
     <div class="showhead">
       <div class="artwrap">
         <img src="${esc(show.image || 'icon.svg')}" alt="Artwork for ${esc(show.title)}">
-        ${show.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥ ${esc(show.funding.message || 'Donate')}</a>` : ''}
+        ${show.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
       </div>
       <div class="meta">
         <h2>${esc(show.title)}</h2>
@@ -2268,7 +2281,7 @@ function episodeView() {
     <div class="showhead">
       <div class="artwrap">
         <img src="${esc(ep.image || show?.image || 'icon.svg')}" alt="">
-        ${show?.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥ ${esc(show.funding.message || 'Donate')}</a>` : ''}
+        ${show?.funding?.url ? `<a class="fundingbtn" href="${esc(show.funding.url)}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
       </div>
       <div class="meta">
         <h2>${esc(ep.title)}</h2>
@@ -2283,7 +2296,7 @@ function episodeView() {
             ${current && episodeKey(current.ep) === key && !audio.paused ? '❚❚ Pause' : (prog && !played.has(key) ? '▶ Resume' : '▶ Play')}</button>
           <button class="btn" data-action="queue-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">+ Queue</button>
           <button class="btn" data-action="download-episode" data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}">
-            ${downloadedKeys.has(key) ? `Downloaded (${formatBytes(downloadedKeys.get(key))})` : (downloading.has(key) ? 'Downloading…' : '⬇ Download')}</button>
+            ${downloadedKeys.has(key) ? `Downloaded (${formatBytes(downloadedKeys.get(key))})` : (downloading.has(key) ? 'Downloading…' : '↓ Download')}</button>
           <button class="btn" data-action="toggle-played" data-key="${esc(key)}">${played.has(key) ? 'Mark unplayed' : 'Mark played'}</button>
           ${ep.link ? `<a class="btn" style="text-decoration:none" href="${esc(ep.link)}" target="_blank" rel="noopener noreferrer">Episode page</a>` : ''}
         </div>
@@ -2311,7 +2324,7 @@ function downloadsView() {
   const total = downloadsList.reduce((sum, d) => sum + (d.size || 0), 0);
   if (!downloadsList.length) {
     return `<div class="empty"><h3>No downloads</h3>
-      <p>Download episodes for offline listening inside the app — on a plane, in the mountains, anywhere without signal. Use the ⬇ button on any episode.</p></div>`;
+      <p>Download episodes for offline listening inside the app — on a plane, in the mountains, anywhere without signal. Use the ↓ button on any episode.</p></div>`;
   }
   for (const d of downloadsList) episodeRegistry.set(d.key, { ep: d.ep, show: d.show });
   return `
@@ -3555,19 +3568,26 @@ $('#backBtn2').addEventListener('click', () => seekBy(-settings.skipBack));
 $('#fwdBtn2').addEventListener('click', () => seekBy(settings.skipForward));
 $('#nextBtn').addEventListener('click', playNext);
 $('#prevBtn').addEventListener('click', playPrevious);
+function setSheetOpen(open) {
+  $('#playerSheet').classList.toggle('hidden', !open);
+  // Lock page scroll while the sheet is open so Safari shows only the
+  // sheet's scrollbar, not the background page's as well.
+  document.documentElement.classList.toggle('sheet-open', open);
+  document.body.classList.toggle('sheet-open', open);
+}
 $('#miniInfo').addEventListener('click', () => {
-  $('#playerSheet').classList.remove('hidden');
+  setSheetOpen(true);
   renderQueue();
   updatePlayerUi();
 });
-$('#sheetClose').addEventListener('click', () => $('#playerSheet').classList.add('hidden'));
+$('#sheetClose').addEventListener('click', () => setSheetOpen(false));
 $('#sheetQueueBtn').addEventListener('click', () => {
   $('#queueBox').classList.toggle('hidden');
   renderQueue();
 });
 $('#sheetNotesBtn').addEventListener('click', () => {
   if (!current || current.ep.live) return;
-  $('#playerSheet').classList.add('hidden');
+  setSheetOpen(false);
   openEpisode(current.ep, current.show);
 });
 $('#sheetDownloadBtn').addEventListener('click', () => {
