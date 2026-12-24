@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.9.3';
+const APP_VERSION = '1.9.4';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2779,7 +2779,7 @@ function settingsView() {
     </div>
     <p class="hint">Run setup again reopens the welcome setup (your current topics are prefilled).</p>
     <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads, Podcast Index key and feed proxy are kept.</p>
-    <p class="muted">Static PWA — no server of its own. Search, trending, live shows, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come directly from each show's RSS feed when the feed host allows browser access (or through your own feed proxy, when configured above, after a direct fetch fails), then from Podcast Robot, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) and no proxy is configured — those public shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
+    <p class="muted">No account and no server of its own — your subscriptions, progress and downloads stay on this device. Search and discovery use Podcast Robot (Podcast Index data); episodes and show notes come from each show's RSS feed, through your feed proxy when configured, with directory fallbacks for public feeds. <a href="https://github.com/sc137/Podcaster-by-Muse#readme" target="_blank" rel="noopener noreferrer">Full details in the project README</a>.</p>`;
 }
 
 // ------------------------------------------------------------------ render

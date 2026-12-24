@@ -254,6 +254,24 @@ Troubleshooting proxy errors:
   Cloudflare dashboard → **Observability / Logs** and look at the
   failed request for the upstream error.
 
+## How data flows
+
+- **Search, trending, and live shows** come from Podcast Robot
+  (keyless Podcast Index data). If it is unavailable, the app falls
+  back to your own Podcast Index API key (optional, in Settings →
+  Advanced), then to the Apple Podcasts directory.
+- **Episodes** come directly from each show's RSS feed when the feed
+  host allows browser access — or through your own feed proxy, when
+  configured, after a direct fetch fails — then from Podcast Robot,
+  then Podcast Index (when configured), then Apple Podcasts lookup.
+- **Show notes, chapters, transcripts, people, and soundbites** come
+  only from the RSS feed, so they are unavailable for shows whose feed
+  host blocks browser access (CORS) when no proxy is configured.
+  Those public shows can still list and stream episodes via Apple
+  when the show is in Apple's directory under the same feed URL.
+- **Downloads** of CORS-blocked audio remain unavailable; streaming
+  usually still works.
+
 ## Privacy
 
 - No account, no server, no analytics, no tracking.
