@@ -6,8 +6,8 @@ const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 
 test('episode rows lead with artwork + play/pause badge, not a plain circle', () => {
-  // Artwork fallback order: episode image, then show image, then app icon.
-  assert.match(app, /const art = ep\.image \|\| show\?\.image \|\| 'icon\.svg';/);
+  // Artwork fallback: episode, show, subscription record, then app icon (see artwork.test.js).
+  assert.match(app, /const art = episodeArtwork\(ep, show\);/);
   // Decorative, lazy, broken-image fallback to the app icon.
   assert.match(app, /<img class="ep-art" src="\$\{esc\(art\)\}" alt="" loading="lazy"/);
   // Broken-image fallback via capture-phase listener (no inline handler; CSP).

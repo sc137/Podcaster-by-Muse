@@ -672,3 +672,23 @@ export function isPrivateFeedUrl(feedUrl) {
   }
   return false;
 }
+
+// Artwork URLs from feeds/directories are often http:// (e.g. TWiT's
+// cachefly cover art). The CSP img-src allows https: only, so an http
+// artwork URL renders as a blank tile. Upgrade to https — artwork
+// hosts virtually all serve the same file over TLS, and the broken-
+// image fallback covers the rare host that does not.
+export function upgradeArtworkUrl(url) {
+  const s = String(url || '').trim();
+  if (/^http:\/\//i.test(s)) return `https://${s.slice(7)}`;
+  return s;
+}
+
+// First usable artwork candidate, upgraded for CSP. Empty -> ''.
+export function pickArtwork(...candidates) {
+  for (const c of candidates) {
+    const upgraded = upgradeArtworkUrl(c);
+    if (upgraded) return upgraded;
+  }
+  return '';
+}

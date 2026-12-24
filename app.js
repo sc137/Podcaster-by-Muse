@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, upgradeArtworkUrl, pickArtwork, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.12.3';
+const APP_VERSION = '1.12.4';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -822,6 +822,49 @@ function fillShowGaps(merged, record, feedUrl) {
   return merged;
 }
 
+
+// Persist show metadata learned from RSS/directories back into the
+// subscription record. OPML imports carry only title+feedUrl, so
+// without this the Library has no artwork/author for imported shows
+// (episode rows then fall back to the fox icon). Existing non-empty
+// subscription fields win except image/author/description/link,
+// which refresh from the feed. Private feeds reach here only via
+// their own RSS (loadShow never sends them to directories).
+function persistShowMetadata(merged, feedUrl) {
+  const idx = subscriptions.findIndex((sub) => normalizeFeedUrl(sub.feedUrl) === normalizeFeedUrl(feedUrl));
+  if (idx < 0 || !merged) return;
+  const sub = subscriptions[idx];
+  const snap = snapshotShow(merged);
+  const next = { ...sub };
+  let changed = false;
+  for (const field of ['feedId', 'podcastGuid', 'itunesId', 'funding']) {
+    if (!next[field] && snap[field]) { next[field] = snap[field]; changed = true; }
+  }
+  for (const field of ['image', 'author', 'description', 'link']) {
+    if (snap[field] && snap[field] !== next[field]) { next[field] = snap[field]; changed = true; }
+  }
+  if ((!next.title || next.title === feedUrl) && snap.title && snap.title !== feedUrl) {
+    next.title = snap.title; changed = true;
+  }
+  if (changed) {
+    next.feedUrl = sub.feedUrl; // keep the URL the user imported
+    next.category = sub.category || '';
+    subscriptions[idx] = next;
+    saveSubs();
+  }
+}
+
+// Artwork for an episode row: episode image, then the show object,
+// then the subscription record for that feed (OPML-imported shows
+// may have artwork only there after enrichment), then the fox icon.
+function episodeArtwork(ep, show) {
+  const feedUrl = show?.feedUrl || ep?.feedUrl || '';
+  const sub = feedUrl
+    ? subscriptions.find((s2) => normalizeFeedUrl(s2.feedUrl) === normalizeFeedUrl(feedUrl))
+    : null;
+  return pickArtwork(ep?.image, show?.image, sub?.image) || 'icon.svg';
+}
+
 const showHasGaps = (show) => !show.feedId || !show.funding || !show.itunesId || !show.image || !show.author;
 
 // Feeds whose Robot metadata enrichment was already attempted this
@@ -871,6 +914,7 @@ async function loadShow(showHint, { force = false } = {}) {
       if (showHint.funding && !merged.funding) merged.funding = showHint.funding;
       if (showHint.feedId) merged.feedId = showHint.feedId;
       if (showHint.itunesId) merged.itunesId = showHint.itunesId;
+      persistShowMetadata(merged, feedUrl);
       const result = { show: merged, episodes, source: viaProxy ? 'RSS feed (via your proxy)' : 'RSS feed', rssError: null };
       episodeCache.set(feedUrl, result);
       // Fill directory-only gaps (feedId, funding, itunesId, ...) from
@@ -935,6 +979,7 @@ async function loadShow(showHint, { force = false } = {}) {
             fillShowGaps(merged, await robot.podcast(feedRef), feedUrl);
           } catch { /* enrichment is best-effort */ }
         }
+        persistShowMetadata(merged, feedUrl);
         const result = { show: merged, episodes, source: 'Podcast Robot', rssError };
         episodeCache.set(feedUrl, result);
         return result;
@@ -967,6 +1012,7 @@ async function loadShow(showHint, { force = false } = {}) {
             }
           } catch { /* enrichment is best-effort */ }
         }
+        persistShowMetadata(merged, feedUrl);
         const result = { show: merged, episodes, source: 'Podcast Index', rssError };
         episodeCache.set(feedUrl, result);
         return result;
@@ -991,6 +1037,7 @@ async function loadShow(showHint, { force = false } = {}) {
       }
       if (!merged.title || merged.title === feedUrl) merged.title = appleShow.title;
     }
+    persistShowMetadata(merged, feedUrl);
     const result = { show: merged, episodes, source: 'Apple Podcasts', rssError };
     episodeCache.set(feedUrl, result);
     return result;
@@ -1088,7 +1135,7 @@ async function downloadEpisode(ep, show) {
 function snapshotShow(show) {
   if (!show) return null;
   const { feedId, podcastGuid, title, author, feedUrl, link, description, image, itunesId, funding } = show;
-  return { feedId, podcastGuid, title, author, feedUrl, link, description, image, itunesId, funding };
+  return { feedId, podcastGuid, title, author, feedUrl, link, description, image: upgradeArtworkUrl(image), itunesId, funding };
 }
 function snapshotEpisode(ep) {
   const { notesHtml, ...rest } = ep;
@@ -1863,7 +1910,7 @@ function setSleepTimer(value) {
 
 function setMediaSession() {
   if (!('mediaSession' in navigator) || !current) return;
-  const art = current.ep.image || current.show?.image || '';
+  const art = pickArtwork(current.ep.image, current.show?.image);
   navigator.mediaSession.metadata = new MediaMetadata({
     title: current.ep.title,
     artist: current.show?.title || '',
@@ -1993,7 +2040,7 @@ function updatePlayerUi() {
   }
   mini.classList.remove('hidden');
   document.body.classList.add('has-mini');
-  const art = current.ep.image || current.show?.image || 'icon.svg';
+  const art = episodeArtwork(current.ep, current.show);
   const live = Boolean(current.ep.live);
   document.body.classList.toggle('live-playing', live);
   $('#miniArt').src = art;
@@ -2071,7 +2118,7 @@ function renderQueue() {
   }
   list.innerHTML = queue.map((item, i) => `
     <div class="row" style="cursor:default">
-      <img src="${esc(item.ep.image || item.show?.image || 'icon.svg')}" alt="" loading="lazy">
+      <img src="${esc(episodeArtwork(item.ep, item.show))}" alt="" loading="lazy">
       <span class="grow">
         <span class="title">${esc(item.ep.title)}</span>
         <span class="sub">${esc(item.show?.title || '')}</span>
@@ -2111,7 +2158,7 @@ function isNewEpisode(feedUrl) {
 function showCard(show) {
   return `
   <button class="showcard" data-action="open-show" data-feed="${esc(show.feedUrl)}">
-    <img src="${esc(show.image || 'icon.svg')}" alt="" loading="lazy">
+    <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="" loading="lazy">
     <span class="title">${esc(show.title)}${liveForFeedId(show.feedId) ? '<span class="badge live-badge">● LIVE</span>' : ''}${isNewEpisode(show.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
     <span class="sub">${esc(show.author || '')}</span>
   </button>`;
@@ -2121,7 +2168,7 @@ function showCard(show) {
 // with a play/pause badge overlaid bottom-right; tapping the artwork
 // plays/pauses, same action as the old pink circle button.
 function episodeArtButton(ep, show, key, isPlaying) {
-  const art = ep.image || show?.image || 'icon.svg';
+  const art = episodeArtwork(ep, show);
   return `
     <button class="ep-play ${isPlaying ? 'playing' : ''}" data-action="play-episode"
       data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
@@ -2343,7 +2390,7 @@ function liveCard(ep) {
       ${opening ? 'disabled aria-busy="true"' : ''}
       aria-label="Open ${esc(ep.feedTitle || ep.title)}">
       <span class="liveart">
-        <img src="${esc(ep.image || 'icon.svg')}" alt="" loading="lazy">
+        <img src="${esc(episodeArtwork(ep, null))}" alt="" loading="lazy">
         <span class="badge live-badge">● LIVE</span>
       </span>
       <span class="title">${esc(ep.title)}</span>
@@ -2420,7 +2467,7 @@ function libraryView() {
       .map(showCard).join('')}</div>
     ${subscriptions.map((sub) => `
       <button class="row" data-action="open-show" data-feed="${esc(sub.feedUrl)}">
-        <img src="${esc(sub.image || 'icon.svg')}" alt="" loading="lazy">
+        <img src="${esc(pickArtwork(sub.image) || 'icon.svg')}" alt="" loading="lazy">
         <span class="grow">
           <span class="title">${esc(sub.title)}${liveForFeedId(sub.feedId) ? '<span class="badge live-badge">● LIVE</span>' : ''}${isNewEpisode(sub.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
           <span class="sub">${esc(sub.author || sub.feedUrl)}</span>
@@ -2442,7 +2489,7 @@ function discoverView() {
     html += results.length
       ? results.map((show) => `
         <div class="row" style="cursor:default">
-          <img src="${esc(show.image || 'icon.svg')}" alt="" loading="lazy">
+          <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="" loading="lazy">
           <button class="grow" style="border:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:inherit;padding:0"
             data-action="open-show" data-feed="${esc(show.feedUrl)}">
             <span class="title">${esc(show.title)}</span>
@@ -2543,7 +2590,7 @@ function showView() {
   return `
     <div class="showhead">
       <div class="artwrap">
-        <img src="${esc(show.image || 'icon.svg')}" alt="Artwork for ${esc(show.title)}" decoding="async" fetchpriority="high">
+        <img src="${esc(pickArtwork(show.image) || 'icon.svg')}" alt="Artwork for ${esc(show.title)}" decoding="async" fetchpriority="high">
         ${safeHttpUrl(show.funding?.url) ? `<a class="fundingbtn" href="${esc(safeHttpUrl(show.funding.url))}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
       </div>
       <div class="meta">
@@ -2818,7 +2865,7 @@ function episodeView() {
   return `
     <div class="showhead">
       <div class="artwrap">
-        <img src="${esc(ep.image || show?.image || 'icon.svg')}" alt="" decoding="async" fetchpriority="high">
+        <img src="${esc(episodeArtwork(ep, show))}" alt="" decoding="async" fetchpriority="high">
         ${safeHttpUrl(show?.funding?.url) ? `<a class="fundingbtn" href="${esc(safeHttpUrl(show.funding.url))}" target="_blank" rel="noopener noreferrer">♥︎ ${esc(show.funding.message || 'Donate')}</a>` : ''}
       </div>
       <div class="meta">
@@ -2841,7 +2888,7 @@ function episodeView() {
       </div>
     </div>
     ${persons.length ? `<h2>People</h2><div class="persons">${persons.map((p) => `
-      <span class="person">${p.img ? `<img src="${esc(p.img)}" alt="" loading="lazy">` : ''}
+      <span class="person">${p.img ? `<img src="${esc(pickArtwork(p.img))}" alt="" loading="lazy">` : ''}
       ${safeHttpUrl(p.href) ? `<a href="${esc(safeHttpUrl(p.href))}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>` : esc(p.name)}
       ${p.role ? `<span class="muted small">${esc(p.role)}</span>` : ''}</span>`).join('')}</div>` : ''}
     ${ep.soundbites?.length ? `<h2>Soundbites</h2><div class="actions">${ep.soundbites.map((s) => `
@@ -3071,9 +3118,13 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
           const data = await loadShow(sub, { force: true });
           const latest = data.episodes[0];
           if (latest) {
+            if (!latest.image && data.show?.image) latest.image = data.show.image;
+            latest.image = upgradeArtworkUrl(latest.image);
             const previous = latestByFeed[sub.feedUrl];
             if (!previous || episodeKey(previous) !== episodeKey(latest)) {
               if (previous) newCount += 1;
+              latestByFeed[sub.feedUrl] = snapshotEpisode(latest);
+            } else if (!previous.image && latest.image) {
               latestByFeed[sub.feedUrl] = snapshotEpisode(latest);
             }
           }
