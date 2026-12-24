@@ -38,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.7.4';
+const APP_VERSION = '1.8.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -584,9 +584,9 @@ async function fetchRss(feedUrl) {
     });
   } catch (e) {
     if (e?.name === 'AbortError') {
-      throw Object.assign(new Error('Feed fetch timed out.'), { kind: 'timeout' });
+      throw Object.assign(new Error('Feed fetch timed out.', { cause: e }), { kind: 'timeout' });
     }
-    throw Object.assign(new Error('Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).'), { kind: 'cors' });
+    throw Object.assign(new Error('Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).', { cause: e }), { kind: 'cors' });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -756,7 +756,7 @@ async function loadShow(showHint, { force = false } = {}) {
   } catch (appleErr) {
     errors.push(`Apple Podcasts: ${appleErr.message}`);
     throw Object.assign(
-      new Error(`Episodes unavailable. ${errors.join(' ')}`),
+      new Error(`Episodes unavailable. ${errors.join(' ')}`, { cause: appleErr }),
       { kind: 'unavailable', rssError },
     );
   }
@@ -811,8 +811,8 @@ async function downloadEpisode(ep, show) {
     let res;
     try {
       res = await fetch(ep.audioUrl);
-    } catch {
-      throw new Error('Download blocked: the audio host does not allow browser downloads (CORS). Streaming still works.');
+    } catch (e) {
+      throw new Error('Download blocked: the audio host does not allow browser downloads (CORS). Streaming still works.', { cause: e });
     }
     if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}.`);
     const blob = await res.blob();
@@ -1661,8 +1661,8 @@ function libraryView() {
       ? latestList.map(({ sub, ep }) => episodeRow(ep, sub, { showName: true })).join('')
       : '<p class="muted">No episode data yet. Tap “Check now” to fetch the latest episode from each subscribed feed.</p>'}
     <h2>Subscriptions (${subscriptions.length})</h2>
-    <div class="hscroll" data-scroll-key="subscriptions">${[...subscriptions]
-      .sort((a, b) => a.title.localeCompare(b.title))
+    <div class="hscroll" data-scroll-key="subscriptions">${subscriptions
+      .toSorted((a, b) => a.title.localeCompare(b.title))
       .map(showCard).join('')}</div>
     ${subscriptions.map((sub) => `
       <button class="row" data-action="open-show" data-feed="${esc(sub.feedUrl)}">

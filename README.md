@@ -83,6 +83,9 @@ Made by [Sable Cantus](https://cantus.us/projects) ·
   installed app itself also launches offline.
 - **Your subscriptions, your way** — OPML import/export, add a show by
   pasting its RSS feed URL, and a JSON backup of your local data.
+- **Readable on phones** — large type and generous touch targets
+  (at least 44px on touch screens), and the layout follows your
+  device's text-size setting where the browser supports it.
 - **New-episode checks** — the app checks for new episodes when it opens,
   returns to the foreground, or reconnects, plus a manual refresh button.
   Refresh buttons spin while a check is running and briefly show a

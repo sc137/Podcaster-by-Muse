@@ -217,9 +217,10 @@ export function dedupeLiveItems(items) {
 export function parseMcpBody(text) {
   const body = String(text || '').trim();
   if (!body) throw new Error('Empty response from Podcast Robot.');
+  let parseError = null;
   try {
     return JSON.parse(body);
-  } catch { /* fall through to SSE framing */ }
+  } catch (e) { parseError = e; /* fall through to SSE framing */ }
   let message = null;
   for (const line of body.split(/\r?\n/)) {
     const match = line.match(/^data:\s*(.*)$/);
@@ -229,7 +230,7 @@ export function parseMcpBody(text) {
       if (parsed && (parsed.result !== undefined || parsed.error !== undefined)) message = parsed;
     } catch { /* ignore non-JSON data lines */ }
   }
-  if (!message) throw new Error('Unparseable response from Podcast Robot.');
+  if (!message) throw new Error('Unparseable response from Podcast Robot.', { cause: parseError });
   return message;
 }
 

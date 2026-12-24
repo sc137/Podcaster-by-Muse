@@ -176,7 +176,7 @@ export function createPodcastIndexClient({ apiKey, apiSecret, fetchImpl } = {}) 
     try {
       res = await doFetch(url.toString(), { headers });
     } catch (e) {
-      throw new Error(`Podcast Index request failed (${e.message || 'network error'}).`);
+      throw new Error(`Podcast Index request failed (${e.message || 'network error'}).`, { cause: e });
     }
     if (res.status === 401 || res.status === 403) {
       throw new Error(
