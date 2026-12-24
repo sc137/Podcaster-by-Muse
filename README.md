@@ -110,10 +110,16 @@ regular app (see [Quick start](#quick-start)).
 
 ## How search works (no key needed)
 
-Search, trending, live shows, and episode lists are powered by
+Search, trending, and live shows are powered by
 [Podcast Robot](https://podcastindexrobot.com/) over the open
 [Podcast Index](https://podcastindex.org/) directory — keyless, with
 nothing to sign up for and nothing to paste.
+
+Episode lists come straight from each show's own RSS feed first, so a
+new episode shows up as soon as the feed publishes it — directories
+crawl feeds on their own schedule and can lag behind. When a feed host
+blocks browsers from reading the RSS directly, Podcast Robot serves
+the episode list instead.
 
 If Podcast Robot is ever unavailable, the player falls back in order:
 
@@ -154,10 +160,10 @@ of your subscriptions.
   your browser's local storage; downloaded episodes live in the
   browser's IndexedDB.
 - The only network requests are the ones needed to work: Podcast Robot
-  for search, trending, live shows, and episode lists (with your topics and followed
-  shows sent as ranking hints; it stores nothing), Podcast Index or the
-  Apple Podcasts directory as fallbacks, and each show's own RSS feed
-  and audio host for episodes and playback.
+  for search, trending, and live shows (with your topics and followed
+  shows sent as ranking hints; it stores nothing), each show's own RSS
+  feed and audio host for episodes and playback, and Podcast Index or
+  the Apple Podcasts directory as fallbacks.
 - Your Podcast Index key and secret never leave the device except in
   requests to Podcast Index itself.
 
@@ -240,7 +246,7 @@ data untouched) if a mixed old/new shell ever fails to boot.
 | `styles.css` | Light-only, mobile-first styles |
 | `app.js` | App logic: data sources, RSS parsing, player, views, OPML UI |
 | `onboarding.js` | First-run setup logic: show/skip decision, platform detection, install instructions |
-| `robot.js` | Podcast Robot MCP client — keyless default source (browser + Node) |
+| `robot.js` | Podcast Robot MCP client — keyless search/trending/live; episode fallback for CORS-blocked feeds (browser + Node) |
 | `vendor/hls.min.js` | hls.js v1.7.5 (Apache-2.0, license beside it), lazy-loaded only for HLS live streams on Chromium/Firefox |
 | `podcastindex.js` | Podcast Index API client, optional own key fallback (browser + Node) |
 | `apple.js` | Pure Apple lookup mapping/feed-URL matching (browser + Node) |

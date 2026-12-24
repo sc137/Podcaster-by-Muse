@@ -2,16 +2,18 @@
 // No build step, no accounts, no analytics. All user data stays in
 // localStorage / IndexedDB on this device.
 //
-// Data sources, in order of preference:
-//   1. Podcast Robot MCP (https://podcastindexrobot.com/mcp) — keyless
-//      Podcast Index data: search, trending, show metadata, episode
-//      lists, and live shows (live_now). Browser access is per-origin allow-listed;
-//      https://sc137.github.io was added 2026-12-23 (verified live).
-//      See robot.js for protocol details and the domain-move caveat.
-//   2. Each show's RSS feed directly (richest data: full show notes,
-//      chapters, transcripts, persons) when the feed host allows CORS.
-//      For episode lists it is tried after Robot; the episode page
-//      always prefers RSS notes/extras when the feed loads.
+// Data sources:
+//   - Podcast Robot MCP (https://podcastindexrobot.com/mcp) — keyless
+//     Podcast Index data: search, trending, show metadata, and live
+//     shows (live_now), tried first for those. Browser access is
+//     per-origin allow-listed; https://sc137.github.io was added
+//     2026-12-23 (verified live). See robot.js for protocol details
+//     and the domain-move caveat.
+//   - Each show's RSS feed directly — tried FIRST for episode lists
+//     (freshest: directories crawl feeds on their own schedule and can
+//     lag days behind a new episode; richest: full show notes,
+//     chapters, transcripts, persons) when the feed host allows CORS.
+//     Robot covers CORS-blocked feeds and fills metadata gaps.
 //   3. Podcast Index API directly (https://api.podcastindex.org) when
 //      the user has pasted their own free API key+secret into Settings
 //      (optional fallback; stored only in localStorage, excluded from
@@ -36,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.6';
+const APP_VERSION = '1.6.7';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -563,13 +565,30 @@ function parseRss(xmlText, feedUrl) {
   return { show, episodes };
 }
 
-/** Fetch + parse a feed directly from the browser. */
+/**
+ * Fetch + parse a feed directly from the browser.
+ * cache: 'no-store' — feed hosts like GitHub Pages send max-age=600, and
+ * the HTTP cache must not serve a stale feed (hiding a just-published
+ * episode) for up to 10 minutes. A timeout keeps a hanging feed host
+ * from delaying the Robot/PI/Apple fallbacks in loadShow.
+ */
 async function fetchRss(feedUrl) {
   let res;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
   try {
-    res = await fetch(feedUrl, { headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' } });
-  } catch {
+    res = await fetch(feedUrl, {
+      cache: 'no-store',
+      headers: { Accept: 'application/rss+xml, application/xml, text/xml, */*' },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (e) {
+    if (e?.name === 'AbortError') {
+      throw Object.assign(new Error('Feed fetch timed out.'), { kind: 'timeout' });
+    }
     throw Object.assign(new Error('Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).'), { kind: 'cors' });
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (!res.ok) throw new Error(`Feed returned HTTP ${res.status}.`);
   return parseRss(await res.text(), feedUrl);
@@ -577,13 +596,38 @@ async function fetchRss(feedUrl) {
 
 const episodeCache = new Map(); // feedUrl -> {show, episodes, source, rssError}
 
+// Fill empty metadata fields on `merged` from a directory show record
+// (Robot / Podcast Index). Existing values always win.
+function fillShowGaps(merged, record, feedUrl) {
+  if (!record) return merged;
+  for (const field of ['feedId', 'podcastGuid', 'funding', 'itunesId', 'image', 'author', 'description', 'link', 'categories', 'episodeCount']) {
+    if ((!merged[field] || (Array.isArray(merged[field]) && !merged[field].length)) && record[field]) {
+      merged[field] = record[field];
+    }
+  }
+  if (!merged.title || merged.title === feedUrl) merged.title = record.title;
+  return merged;
+}
+
+const showHasGaps = (show) => !show.feedId || !show.funding || !show.itunesId || !show.image || !show.author;
+
+// Feeds whose Robot metadata enrichment was already attempted this
+// session, so a show that genuinely has no funding/feedId on record
+// does not re-trigger a background call on every library check.
+const robotEnrichAttempted = new Set();
+
 /**
  * Episodes for a show, in fallback order:
- *   1. Podcast Robot (keyless; skipped instantly once an Origin
- *      rejection is seen for this session)
- *   2. Direct RSS (richest: full notes, chapters, transcripts, persons)
+ *   1. Direct RSS (freshest — a just-published episode is in the feed
+ *      before any directory crawls it — and richest: full notes,
+ *      chapters, transcripts, persons)
+ *   2. Podcast Robot (keyless; covers CORS-blocked feeds. Skipped
+ *      instantly once an Origin rejection is seen for this session)
  *   3. Podcast Index API episodes (only when the user configured a key)
  *   4. Apple Podcasts lookup (CORS-enabled; no RSS-only extras)
+ * Search/trending/live remain Robot-first; only episode lists are
+ * RSS-first, because directories lag the feed (observed 2026-12-24:
+ * Robot's latest episode was 4 days behind the feed).
  * Returns { show, episodes, source, rssError }. rssError is set whenever
  * the RSS feed itself could not be read, so the UI can explain why
  * notes/chapters/transcripts are missing even when a fallback served
@@ -595,41 +639,7 @@ async function loadShow(showHint, { force = false } = {}) {
   if (!force && episodeCache.has(feedUrl)) return episodeCache.get(feedUrl);
   const errors = [];
 
-  // 1. Podcast Robot (keyless default). Episode descriptions from Robot
-  // are truncated, so the episode page still prefers RSS notes/extras
-  // whenever the feed itself loads (see loadEpisodeNotes).
-  if (!robot.blocked) {
-    try {
-      const feedRef = showHint.feedId || showHint.podcastGuid || feedUrl;
-      const episodes = await robot.episodes(feedRef, showHint, 100);
-      if (episodes.length) {
-        const merged = { ...showHint };
-        // Fill metadata gaps (funding, feedId, itunesId, image, author)
-        // from the Robot show record; best-effort, never blocks episodes.
-        if (!merged.feedId || !merged.funding || !merged.image || !merged.author) {
-          try {
-            const robotShow = await robot.podcast(feedRef);
-            if (robotShow) {
-              for (const field of ['feedId', 'podcastGuid', 'funding', 'itunesId', 'image', 'author', 'description', 'link', 'categories', 'episodeCount']) {
-                if ((!merged[field] || (Array.isArray(merged[field]) && !merged[field].length)) && robotShow[field]) {
-                  merged[field] = robotShow[field];
-                }
-              }
-              if (!merged.title || merged.title === feedUrl) merged.title = robotShow.title;
-            }
-          } catch { /* enrichment is best-effort */ }
-        }
-        const result = { show: merged, episodes, source: 'Podcast Robot', rssError: null };
-        episodeCache.set(feedUrl, result);
-        return result;
-      }
-      errors.push('Podcast Robot: no episodes returned');
-    } catch (e) {
-      errors.push(`Podcast Robot: ${e.message}`);
-    }
-  }
-
-  // 2. Direct RSS.
+  // 1. Direct RSS.
   let rssError = null;
   try {
     const { show, episodes } = await fetchRss(feedUrl);
@@ -640,6 +650,25 @@ async function loadShow(showHint, { force = false } = {}) {
       if (showHint.itunesId) merged.itunesId = showHint.itunesId;
       const result = { show: merged, episodes, source: 'RSS feed', rssError: null };
       episodeCache.set(feedUrl, result);
+      // Fill directory-only gaps (feedId, funding, itunesId, ...) from
+      // Robot in the background — never delay the episode list for
+      // metadata. Updates the cached result in place when it lands.
+      if (showHasGaps(merged) && !robot.blocked && !robotEnrichAttempted.has(feedUrl)) {
+        robotEnrichAttempted.add(feedUrl);
+        robot.podcast(merged.feedId || merged.podcastGuid || feedUrl)
+          .then((robotShow) => {
+            if (!robotShow) return;
+            fillShowGaps(merged, robotShow, feedUrl);
+            registerShows([merged]);
+            const idx = subscriptions.findIndex((sub) => normalizeFeedUrl(sub.feedUrl) === normalizeFeedUrl(feedUrl));
+            if (idx >= 0) {
+              subscriptions[idx] = { ...subscriptions[idx], ...snapshotShow(merged), category: subscriptions[idx].category || '' };
+              saveSubs();
+            }
+            if (route.name === 'show' && route.feedUrl === feedUrl) render();
+          })
+          .catch(() => { /* enrichment is best-effort */ });
+      }
       return result;
     }
     rssError = new Error('Feed contained no episodes.');
@@ -647,6 +676,32 @@ async function loadShow(showHint, { force = false } = {}) {
   } catch (e) {
     rssError = e;
     errors.push(`RSS: ${e.message}`);
+  }
+
+  // 2. Podcast Robot (keyless). Covers CORS-blocked feeds; its episode
+  // descriptions are truncated, so the episode page still prefers RSS
+  // notes/extras whenever the feed itself loads (see loadEpisodeNotes).
+  if (!robot.blocked) {
+    try {
+      const feedRef = showHint.feedId || showHint.podcastGuid || feedUrl;
+      const episodes = await robot.episodes(feedRef, showHint, 100);
+      if (episodes.length) {
+        const merged = { ...showHint };
+        // Fill metadata gaps (funding, feedId, itunesId, image, author)
+        // from the Robot show record; best-effort, never blocks episodes.
+        if (showHasGaps(merged)) {
+          try {
+            fillShowGaps(merged, await robot.podcast(feedRef), feedUrl);
+          } catch { /* enrichment is best-effort */ }
+        }
+        const result = { show: merged, episodes, source: 'Podcast Robot', rssError };
+        episodeCache.set(feedUrl, result);
+        return result;
+      }
+      errors.push('Podcast Robot: no episodes returned');
+    } catch (e) {
+      errors.push(`Podcast Robot: ${e.message}`);
+    }
   }
 
   // 3. Podcast Index API, when the user configured a key.
