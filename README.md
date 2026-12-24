@@ -10,6 +10,9 @@ your device.
 it works right away in the browser, and you can install it like a
 regular app (see [Quick start](#quick-start)).
 
+Made by [Sable Cantus](https://cantus.us/projects) ·
+[Source on GitHub](https://github.com/sc137/Podcaster-by-Muse)
+
 <br clear="left">
 
 ## Why use it?

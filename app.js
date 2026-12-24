@@ -38,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.7';
+const APP_VERSION = '1.6.8';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2674,13 +2674,14 @@ function settingsView() {
            <button class="btn primary" data-action="subscribe-featured">Subscribe to ${esc(FEATURED_SHOW.title)}</button>
          </div>`}
     <p class="hint">${esc(FEATURED_SHOW.title)} is Sable's podcast. Subscribing adds it to your Library.</p>
+    <p class="muted">Made by <a href="https://cantus.us/projects" target="_blank" rel="noopener noreferrer">Sable Cantus</a></p>
     <div class="actions">
       ${refreshButtonHtml('update', 'check-update', { className: 'btn refresh-btn' })}
       <button class="btn" data-action="run-setup">Run setup again</button>
     </div>
     <p class="hint">Run setup again reopens the welcome setup (your current topics are prefilled).</p>
     <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads and Podcast Index key are kept.</p>
-    <p class="muted">Static PWA — no server of its own. Search, trending, live shows, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
+    <p class="muted">Static PWA — no server of its own. Search, trending, live shows, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come directly from each show's RSS feed when the feed host allows browser access, then from Podcast Robot, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
 // ------------------------------------------------------------------ render
