@@ -171,6 +171,9 @@ test('README documents proxy setup and security without the featured show', () =
   assert.match(readme, /PROXY_SECRET/);
   assert.match(readme, /Direct first, always/);
   assert.match(readme, /examples\/cloudflare-worker\.js/);
+  assert.match(readme, /any public HTTPS feed host/);
+  assert.match(readme, /narrow `ALLOWED_HOSTS`/);
+  assert.match(readme, /re-paste the current/);
   assert.doesNotMatch(readme, /Beyond the Headlines/);
 });
 
@@ -196,16 +199,102 @@ test('worker requires the shared secret and only proxies GET', async () => {
   assert.equal(unconfigured.status, 500);
 });
 
-test('worker enforces the host allowlist and HTTPS upstream', async () => {
+test('worker defaults to any public HTTPS host, secret still required', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<rss/>', { status: 200 });
+  try {
+    // Arbitrary public hosts (not just Memberful/test) are allowed.
+    for (const target of [
+      'https://feeds.example.com/feed.xml',
+      'https://twit.memberfulcontent.com/feed.xml',
+      'https://sc137.github.io/feed.xml',
+    ]) {
+      const res = await worker.fetch(proxyRequest(target), ENV);
+      assert.equal(res.status, 200, target);
+    }
+    // ...but only with the secret.
+    const noSecret = await worker.fetch(
+      proxyRequest('https://feeds.example.com/feed.xml', { secret: 'nope12' }), ENV,
+    );
+    assert.equal(noSecret.status, 401);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('worker still refuses non-HTTPS and private/local hosts by default', async () => {
   for (const target of [
-    'https://evil.example.com/feed.xml',
-    'http://twit.memberfulcontent.com/feed.xml',
+    'http://feeds.example.com/feed.xml',
     'https://127.0.0.1/feed.xml',
+    'https://10.0.0.5/feed.xml',
+    'https://172.16.0.5/feed.xml',
+    'https://192.168.1.10/feed.xml',
+    'https://169.254.1.1/feed.xml',
+    'https://localhost/feed.xml',
+    'https://nas.local/feed.xml',
+    'https://[::1]/feed.xml',
     'not a url',
   ]) {
     const res = await worker.fetch(proxyRequest(target), ENV);
     assert.equal(res.status, 400, target);
   }
+});
+
+test('worker ALLOWED_HOSTS narrowing restricts hosts when filled in', async () => {
+  // Load a copy of the sample with a narrowed allowlist, as a user
+  // who edited it would deploy.
+  const source = readFileSync(new URL('../examples/cloudflare-worker.js', import.meta.url), 'utf8');
+  assert.match(source, /const ALLOWED_HOSTS = \[\];/);
+  const narrowed = source.replace(
+    'const ALLOWED_HOSTS = [];',
+    "const ALLOWED_HOSTS = ['.memberfulcontent.com', 'sc137.github.io'];",
+  );
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(narrowed).toString('base64')}`);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<rss/>', { status: 200 });
+  try {
+    assert.equal((await mod.default.fetch(proxyRequest('https://twit.memberfulcontent.com/x'), ENV)).status, 200);
+    assert.equal((await mod.default.fetch(proxyRequest('https://sc137.github.io/feed.xml'), ENV)).status, 200);
+    const refused = await mod.default.fetch(proxyRequest('https://feeds.example.com/feed.xml'), ENV);
+    assert.equal(refused.status, 400);
+    // Private hosts stay refused even if listed would not help: the
+    // private check runs before the allowlist.
+    assert.equal((await mod.default.fetch(proxyRequest('https://127.0.0.1/feed.xml'), ENV)).status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('worker redirect targets re-checked: public ok, private refused', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => (String(url).includes('feeds.example.com')
+      ? new Response(null, { status: 302, headers: { Location: 'https://cdn.example.net/feed.xml' } })
+      : new Response('<rss/>', { status: 200 }));
+    const ok = await worker.fetch(proxyRequest('https://feeds.example.com/feed.xml'), ENV);
+    assert.equal(ok.status, 200);
+    globalThis.fetch = async () => new Response(null, {
+      status: 302, headers: { Location: 'https://127.0.0.1/feed.xml' },
+    });
+    const refused = await worker.fetch(proxyRequest('https://feeds.example.com/feed.xml'), ENV);
+    assert.equal(refused.status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy-refused fallback notices say the proxy was tried', () => {
+  // Helper keyed on fetchFeedText's kind 'proxy', surfacing the
+  // worker error detail and pointing at allowlist/logs.
+  assert.match(app, /function proxyTriedNote\(rssError\)/);
+  assert.match(app, /rssError\?\.kind !== 'proxy'/);
+  assert.match(app, /Your feed proxy was tried but could not fetch it either/);
+  assert.match(app, /Check your worker's host allowlist and logs/);
+  // Used on the show page and in both episode-notes branches.
+  assert.equal((app.match(/proxyTriedNote\(/g) || []).length, 4); // def + 3 uses
+  // No CORS jargon in the new copy.
+  const helper = app.slice(app.indexOf('function proxyTriedNote'), app.indexOf('const episodeCache'));
+  assert.doesNotMatch(helper, /CORS/);
 });
 
 test('worker forwards no cookies/auth and adds CORS + no-store', async () => {

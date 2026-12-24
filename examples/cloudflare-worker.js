@@ -14,7 +14,9 @@
 //      named PROXY_SECRET with a long random value. Optionally add
 //      ALLOWED_ORIGIN (defaults to https://sc137.github.io; set it
 //      to your Podcaster origin if you self-host).
-//   4. Edit ALLOWED_HOSTS below to the feed hosts you need.
+//   4. Optional: narrow ALLOWED_HOSTS below to specific feed hosts.
+//      By default it is empty, which allows any public HTTPS host —
+//      the secret is the gate. Narrow it if you only use a few hosts.
 //   5. In Podcaster: Settings -> Advanced -> Feed proxy URL, paste
 //        https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/PROXY_SECRET/?url={url}
 //      replacing PROXY_SECRET with the secret value, then Test + Save.
@@ -23,33 +25,39 @@
 //   - A shared secret is REQUIRED (secret path segment, as above, or
 //     an X-Proxy-Key header for other clients). Without it the Worker
 //     refuses every request, so it cannot become an open proxy.
-//   - Only GET is proxied, only to ALLOWED_HOSTS, only over HTTPS.
-//     Redirects are followed manually and re-checked against the
-//     allowlist. Local/private addresses are refused.
+//   - Only GET is proxied, only over HTTPS, and only to public hosts:
+//     local/private addresses are always refused. By default any
+//     public HTTPS host is allowed (the secret is the gate); fill in
+//     ALLOWED_HOSTS to narrow that to specific hosts. Redirects are
+//     followed manually and re-checked against the same rules.
 //   - Cookies, Authorization, Referer, and Origin from the client are
 //     never forwarded. Responses forward only status, body, and
 //     Content-Type, with Cache-Control: no-store (private feeds must
 //     not be cached by intermediaries).
 //   - The target URL is never logged by this code. Note Cloudflare
 //     itself processes the request; whoever holds your proxy URL
-//     (including its secret) can fetch allowlisted feeds through it,
-//     so treat the template you paste into Podcaster as a credential
-//     and rotate PROXY_SECRET if it leaks.
+//     (including its secret) can fetch public HTTPS feeds through it
+//     (or only ALLOWED_HOSTS, if you narrowed it), so treat the
+//     template you paste into Podcaster as a credential and rotate
+//     PROXY_SECRET if it leaks.
 //
 // Free-tier note: Cloudflare Workers' free plan includes a generous
 // daily request allowance; a personal podcast player uses a tiny
 // fraction of it. Check current limits in your Cloudflare dashboard.
 
-// Feed hosts this proxy may fetch. Entries are exact hosts, or
-// ".example.com" to allow a domain and its subdomains. Narrow this
-// to what you actually use. sc137.github.io is included so
-// Podcaster's "Test feed proxy" button (which fetches one public
-// feed from that host) works; remove it afterwards if you like —
-// the test will then fail even though private feeds still work.
-const ALLOWED_HOSTS = [
-  '.memberfulcontent.com', // Club TWiT / Memberful private feeds
-  'sc137.github.io', // Podcaster proxy test feed
-];
+// Optional narrowing of the feed hosts this proxy may fetch.
+// Empty (the default) allows any public HTTPS host — the shared
+// secret is the gate, and local/private addresses are always
+// refused. To restrict it, list exact hosts, or ".example.com" to
+// allow a domain and its subdomains, for example:
+//   '.memberfulcontent.com', // Club TWiT / Memberful private feeds
+//   'sc137.github.io', // Podcaster proxy test feed
+// If you narrow it, include every host you need (including the test
+// feed host above, or "Test feed proxy" will fail) — a public feed
+// whose host is not listed will be refused with HTTP 400 and
+// Podcaster will fall back to a directory listing without full
+// show notes.
+const ALLOWED_HOSTS = [];
 
 const MAX_REDIRECTS = 3;
 const MAX_CONTENT_LENGTH = 20_000_000; // refuse absurdly large "feeds"
@@ -122,6 +130,8 @@ function isPrivateHostname(hostname) {
 function hostAllowed(hostname) {
   const host = hostname.toLowerCase();
   if (isPrivateHostname(host)) return false;
+  // Empty allowlist = any public HTTPS host (secret is the gate).
+  if (!ALLOWED_HOSTS.length) return true;
   return ALLOWED_HOSTS.some((entry) => {
     const rule = entry.toLowerCase();
     return rule.startsWith('.')
@@ -201,8 +211,9 @@ export default {
       if (![301, 302, 303, 307, 308].includes(upstream.status)) break;
       const location = upstream.headers.get('Location');
       if (!location || hop === MAX_REDIRECTS) break;
-      // Redirect targets must pass the same allowlist; add CDN hosts
-      // to ALLOWED_HOSTS if your feed legitimately redirects there.
+      // Redirect targets must pass the same rules (public HTTPS, plus
+      // ALLOWED_HOSTS when narrowed); add CDN hosts to ALLOWED_HOSTS
+      // if you narrowed it and your feed legitimately redirects there.
       const next = parseTarget(new URL(location, target).toString());
       if (!next) return jsonError(env, request, 400, 'Upstream redirect to a disallowed host.');
       target = next;

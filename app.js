@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.9.6';
+const APP_VERSION = '1.9.7';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -601,6 +601,18 @@ async function fetchRss(feedUrl) {
     proxyTemplate: settings.feedProxyUrl,
   });
   return { ...parseRss(text, feedUrl), viaProxy };
+}
+
+// When a configured proxy was tried and also failed (fetchFeedText
+// kind 'proxy'), notices must say so — otherwise a directory fallback
+// looks like the proxy was never attempted. Includes the worker's
+// scrubbed error detail when present; plain language, no jargon.
+function proxyTriedNote(rssError) {
+  if (rssError?.kind !== 'proxy') return '';
+  const detail = rssError.proxyError?.message || rssError.message || '';
+  return ` Your feed proxy was tried but could not fetch it either${detail ? ` (${detail})` : ''}.`
+    + " Check your worker's host allowlist and logs, and re-paste the current sample worker if it is older"
+    + ' (Settings → Advanced has the proxy setup).';
 }
 
 const episodeCache = new Map(); // feedUrl -> {show, episodes, source, rssError}
@@ -1884,7 +1896,7 @@ function showView() {
           ? 'Private feed addresses are fetched directly first and, only if that fails, through your own feed proxy. They are never sent to Podcast Robot, Podcast Index, or Apple Podcasts.'
           : 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts. Settings → Advanced can add your own feed proxy for hosts that do not allow browsers to read feeds directly.')
         : 'Some feed hosts do not allow browsers to read their feeds directly, and not every show is in the Apple Podcasts directory under this exact feed URL.'}</p></div>` : ''}
-    ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser, so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
+    ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser, so episodes come from ${esc(data.source)}.${esc(proxyTriedNote(data.rssError))} Full show notes, chapters, transcripts, people and soundbites need the feed itself and are unavailable for this show here.</p></div>` : ''}
     ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}
     ${show.feedUrl ? trimDisclosureHtml(show.feedUrl) : ''}`;
 }
@@ -2041,12 +2053,12 @@ async function loadEpisodeNotes(ep, show) {
       episodeState.ep = { ...ep, ...fromFeed, audioUrl: ep.audioUrl || fromFeed.audioUrl };
       episodeState.notes = fromFeed.notesHtml || fromFeed.description || '';
       if (rssError) {
-        episodeState.notesError = `Full show notes, chapters, transcript and people come from the RSS feed, which this browser could not read directly. This episode list came from ${data.source}, so showing its description instead.`;
+        episodeState.notesError = `Full show notes, chapters, transcript and people come from the RSS feed, which this browser could not read directly.${proxyTriedNote(rssError)} This episode list came from ${data.source}, so showing its description instead.`;
       }
     } else {
       episodeState.notes = ep.description || '';
       episodeState.notesError = rssError
-        ? 'The RSS feed could not be read directly from this browser, so full show notes, chapters and transcript are unavailable here. Showing the description from the directory instead.'
+        ? `The RSS feed could not be read directly from this browser, so full show notes, chapters and transcript are unavailable here.${proxyTriedNote(rssError)} Showing the description from the directory instead.`
         : 'This episode was not found in the current feed listing. Showing the stored description.';
     }
   } catch (e) {

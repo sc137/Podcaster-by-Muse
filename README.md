@@ -200,9 +200,13 @@ Setup takes a few minutes:
    `PROXY_SECRET` with a long random value. Optionally add
    `ALLOWED_ORIGIN` if you self-host Podcaster somewhere other than
    `https://sc137.github.io`.
-3. **Edit `ALLOWED_HOSTS`** in the Worker to the feed hosts you need
-   (the sample allows Memberful private feeds plus the public test
-   feed host). Keep this list narrow.
+3. **Optional: narrow `ALLOWED_HOSTS`** in the Worker. By default it
+   is empty and the Worker may fetch any public HTTPS feed host —
+   the secret is the gate, and local/private addresses are always
+   refused. Fill the list in only if you want to restrict it to
+   specific hosts (the sample comments show Memberful private feeds
+   plus the public test feed host as examples); if you do, include
+   every host you need, or those feeds will be refused.
 4. **In Podcaster:** Settings → Advanced → **Feed proxy URL**, paste
    a template with `{url}` where the feed address belongs, using
    your secret as a path segment:
@@ -222,12 +226,14 @@ How it behaves, and the security notes that matter:
   transits your Worker only when needed — and it still never goes
   to Podcast Robot, Podcast Index, or Apple Podcasts.
 - **The template is a credential.** Anyone who holds the full proxy
-  URL, secret included, can fetch allowlisted feeds through your
-  Worker. The sample Worker requires the secret, only proxies GET
-  requests to allowlisted HTTPS hosts, forwards no cookies or auth
-  headers, and marks responses `no-store`. Podcaster stores the
-  template only on your device, masks it in Settings, and excludes
-  it from JSON backups. Rotate `PROXY_SECRET` if it ever leaks.
+  URL, secret included, can fetch public HTTPS feeds through your
+  Worker (or only your `ALLOWED_HOSTS`, if you narrowed it). The
+  sample Worker requires the secret, only proxies GET requests to
+  public HTTPS hosts, forwards no cookies or auth headers, and
+  marks responses `no-store`. Podcaster stores the template only on
+  your device, masks it in Settings, and excludes it from JSON
+  backups. Rotate `PROXY_SECRET` if it ever leaks, and narrow
+  `ALLOWED_HOSTS` if you want a tighter bound.
 - **Your token transits your Worker.** That is the point — it is
   your infrastructure instead of a third-party proxy — but be aware
   Cloudflare processes the request, and the Worker code deliberately
@@ -242,8 +248,15 @@ Troubleshooting proxy errors:
 - **HTTP 401** — the secret in your Podcaster template does not match
   the Worker's `PROXY_SECRET`.
 - **HTTP 400 "Missing or disallowed url parameter"** — the template
-  is missing `?url={url}`, or the feed host is not in the Worker's
-  `ALLOWED_HOSTS`.
+  is missing `?url={url}`, the feed is not HTTPS, its host is a
+  local/private address, or (if you narrowed it) the feed host is
+  not in the Worker's `ALLOWED_HOSTS`. Workers deployed from an
+  older sample allowed only Memberful + the test feed host, so
+  public feeds were refused this way — re-paste the current
+  `examples/cloudflare-worker.js` and redeploy to pick up the
+  any-public-host default (your secret and template stay the same).
+  When this happens Podcaster says your proxy was tried and shows
+  the Worker's error, instead of silently falling back.
 - **HTTP 502 "Upstream feed could not be fetched"** — the Worker
   accepted your request but its own fetch to the feed host failed.
   The JSON response includes a `detail` field with the error class
