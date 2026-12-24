@@ -275,8 +275,19 @@ async function fetchFeedAttempt(url, { viaProxy, fetchImpl, timeoutMs }) {
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
+      // Surface the proxy's scrubbed diagnostic detail when present
+      // (sample Worker returns {error, detail} JSON; detail never
+      // contains the target URL or secret).
+      let detail = '';
+      if (viaProxy) {
+        try {
+          const body = JSON.parse(await res.text());
+          if (body?.detail) detail = ` ${String(body.detail).slice(0, 200)}`;
+          else if (body?.error) detail = ` ${String(body.error).slice(0, 200)}`;
+        } catch { /* non-JSON error body: status alone is enough */ }
+      }
       throw Object.assign(
-        new Error(`${viaProxy ? 'Your feed proxy' : 'Feed'} returned HTTP ${res.status}.`),
+        new Error(`${viaProxy ? 'Your feed proxy' : 'Feed'} returned HTTP ${res.status}.${detail}`),
         { kind: 'http', status: res.status, viaProxy },
       );
     }

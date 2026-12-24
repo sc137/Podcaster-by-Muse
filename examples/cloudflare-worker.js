@@ -71,8 +71,9 @@ function corsHeaders(env, request) {
   };
 }
 
-function jsonError(env, request, status, message) {
-  return new Response(JSON.stringify({ error: message }), {
+function jsonError(env, request, status, message, detail) {
+  const body = detail ? { error: message, detail } : { error: message };
+  return new Response(JSON.stringify(body), {
     status,
     headers: {
       ...corsHeaders(env, request),
@@ -81,6 +82,18 @@ function jsonError(env, request, status, message) {
       'X-Content-Type-Options': 'nosniff',
     },
   });
+}
+
+// Safe diagnostic for upstream failures: error class + message with
+// any URL (which may carry a private-feed token) scrubbed out.
+function safeErrorDetail(err) {
+  const name = (err && err.name) || 'Error';
+  const raw = String((err && err.message) || err || '');
+  const scrubbed = raw
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\b[\w-]+\.[\w.-]+\.[a-z]{2,}\b/gi, '[host]')
+    .slice(0, 160);
+  return scrubbed ? `${name}: ${scrubbed}` : name;
 }
 
 // Length-aware constant-time-ish comparison for the shared secret.
@@ -161,22 +174,29 @@ export default {
     // needs, and nothing else about the client should leak upstream.
     const upstreamHeaders = {
       Accept: request.headers.get('Accept') || 'application/rss+xml, application/xml, text/xml, */*',
-      'User-Agent': 'Podcaster feed proxy (personal Cloudflare Worker)',
     };
 
     let upstream = null;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       try {
-        upstream = await fetch(target, {
-          method: 'GET',
-          headers: upstreamHeaders,
-          redirect: 'manual',
-          cache: 'no-store',
-          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-          cf: { cacheTtl: 0, cacheEverything: false },
-        });
-      } catch {
-        return jsonError(env, request, 502, 'Upstream feed could not be fetched.');
+        // Maximally compatible fetch: plain string URL, no cache/cf
+        // options, no custom User-Agent. (An earlier version passed
+        // a URL object plus cache/cf options and a custom UA, and
+        // upstream fetches failed with 502 in the Workers runtime.)
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+        try {
+          upstream = await fetch(target.toString(), {
+            method: 'GET',
+            headers: upstreamHeaders,
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        return jsonError(env, request, 502, 'Upstream feed could not be fetched.', safeErrorDetail(err));
       }
       if (![301, 302, 303, 307, 308].includes(upstream.status)) break;
       const location = upstream.headers.get('Location');
@@ -190,7 +210,7 @@ export default {
 
     const contentLength = Number(upstream.headers.get('Content-Length') || 0);
     if (contentLength > MAX_CONTENT_LENGTH) {
-      return jsonError(env, request, 502, 'Upstream response is too large for a feed.');
+      return jsonError(env, request, 502, 'Upstream response is too large for a feed.', `Content-Length ${contentLength} exceeds ${MAX_CONTENT_LENGTH}.`);
     }
 
     const headers = {

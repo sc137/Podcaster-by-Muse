@@ -250,3 +250,41 @@ test('worker accepts X-Proxy-Key header as an alternative to secret path', async
     globalThis.fetch = originalFetch;
   }
 });
+
+test('worker upstream fetch uses maximally compatible options', async () => {
+  const originalFetch = globalThis.fetch;
+  let seen = null;
+  globalThis.fetch = async (url, options) => {
+    seen = { url, options };
+    return new Response('<rss/>', { status: 200 });
+  };
+  try {
+    const res = await worker.fetch(proxyRequest('https://sc137.github.io/feed.xml'), ENV);
+    assert.equal(res.status, 200);
+    assert.equal(typeof seen.url, 'string');
+    assert.equal(seen.options.cache, undefined);
+    assert.equal(seen.options.cf, undefined);
+    assert.equal(seen.options.headers['User-Agent'], undefined);
+    assert.equal(seen.options.redirect, 'manual');
+    assert.ok(seen.options.signal instanceof AbortSignal);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('worker 502 carries scrubbed diagnostic detail, no URL or secret', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new TypeError('fetch failed for https://twit.memberfulcontent.com/abc?auth=tok123');
+  };
+  try {
+    const res = await worker.fetch(proxyRequest('https://twit.memberfulcontent.com/abc?auth=tok123'), ENV);
+    assert.equal(res.status, 502);
+    const body = await res.json();
+    assert.match(body.error, /Upstream feed could not be fetched/);
+    assert.match(body.detail, /TypeError/);
+    assert.doesNotMatch(body.detail, /memberfulcontent|tok123|s3cret|https?:/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

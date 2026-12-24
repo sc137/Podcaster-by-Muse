@@ -235,6 +235,25 @@ How it behaves, and the security notes that matter:
 - Background new-episode checks (Chromium) use the same
   direct-then-proxy rule.
 
+Troubleshooting proxy errors:
+
+- **HTTP 500 "missing PROXY_SECRET"** — the secret variable is not
+  set on the Worker (step 2 above).
+- **HTTP 401** — the secret in your Podcaster template does not match
+  the Worker's `PROXY_SECRET`.
+- **HTTP 400 "Missing or disallowed url parameter"** — the template
+  is missing `?url={url}`, or the feed host is not in the Worker's
+  `ALLOWED_HOSTS`.
+- **HTTP 502 "Upstream feed could not be fetched"** — the Worker
+  accepted your request but its own fetch to the feed host failed.
+  The JSON response includes a `detail` field with the error class
+  (target URL scrubbed). First re-paste the current
+  `examples/cloudflare-worker.js` and redeploy — an earlier sample
+  passed fetch options the Workers runtime rejected, which caused
+  exactly this 502. If it persists, open the Worker in the
+  Cloudflare dashboard → **Observability / Logs** and look at the
+  failed request for the upstream error.
+
 ## Privacy
 
 - No account, no server, no analytics, no tracking.
