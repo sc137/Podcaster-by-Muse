@@ -5,11 +5,16 @@
 // All paths are relative so the app works under a GitHub Pages subpath
 // (https://sc137.github.io/Podcaster-by-Muse/).
 //
+// vendor/hls.min.js (HLS playback on Chromium/Firefox) is deliberately
+// NOT precached: it is ~625 KB and lazy-loaded only for HLS live
+// streams. The fetch handler below runtime-caches it after first use,
+// so repeat HLS playback still works offline-shell permitting.
+//
 // The worker cannot read localStorage, so the app mirrors subscriptions and
 // latest-episode state into IndexedDB ('kv' store). Background check results
 // are written to kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v9';
+const CACHE = 'podcast-player-shell-v10';
 const SHELL = [
   './',
   'index.html',

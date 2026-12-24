@@ -96,3 +96,16 @@ export function episodeKey(ep) {
 export function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n));
 }
+
+/**
+ * True when a stream URL/type is HLS (m3u8). Safari/iOS play HLS
+ * natively; Chromium/Firefox need hls.js (vendored, lazy-loaded).
+ * Query strings are ignored; the type wins when present.
+ */
+export function isHlsStream(audioUrl, audioType) {
+  const type = String(audioType || '').toLowerCase();
+  if (type.includes('mpegurl') || type.includes('x-mpegurl')) return true;
+  if (type && type !== 'application/octet-stream') return false;
+  const path = String(audioUrl || '').split(/[?#]/)[0].toLowerCase();
+  return path.endsWith('.m3u8');
+}

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  mapRobotFeed, mapRobotEpisode, parseMcpBody, unwrapToolResult,
+  mapRobotFeed, mapRobotEpisode, mapRobotLiveItem, parseMcpBody, unwrapToolResult,
   createRobotClient, ROBOT_ENDPOINT,
 } from '../robot.js';
 
@@ -244,4 +244,68 @@ test('client times out via AbortController', async () => {
     }),
   });
   await assert.rejects(client.search('x'), (e) => e.kind === 'timeout');
+});
+
+// Trimmed from a real live_now response captured 2026-12-24 with
+// Origin https://sc137.github.io: { count, live: [...], hints }.
+const LIVE_HLS = {
+  episodeId: 1676801,
+  guid: 'live-BlhnbLMndcn3NDvc',
+  title: 'CANDLELIGHT SERVICE',
+  feedId: 1107427,
+  feedTitle: 'Weekend Message',
+  feedItunesId: 1115309200,
+  published: '2026-12-24T08:35:45Z',
+  audioUrl: 'https://live.example.com/live/abc/index.m3u8',
+  audioType: 'application/x-mpegURL',
+  image: 'https://example.com/live.jpg',
+  open: {
+    universal: 'https://podcastindexrobot.com/open/1107427/1676801',
+    podcastindex: 'https://podcastindex.org/podcast/1107427',
+  },
+};
+const LIVE_MP3 = {
+  episodeId: 1676572,
+  guid: 'homegrownhits-165',
+  title: 'Homegrown Hits Episode 165',
+  feedId: 6611624,
+  feedTitle: 'Homegrown Hits',
+  published: '2026-12-24T05:49:46Z',
+  audioUrl: 'https://stream.example.com/listen/stream.mp3',
+  audioType: 'audio/mpeg',
+  image: 'https://example.com/hgh.jpg',
+  open: { universal: 'https://podcastindexrobot.com/open/6611624/1676572' },
+};
+
+test('mapRobotLiveItem maps the captured live_now shape', () => {
+  const item = mapRobotLiveItem(LIVE_HLS);
+  assert.equal(item.live, true);
+  assert.equal(item.title, 'CANDLELIGHT SERVICE');
+  assert.equal(item.feedTitle, 'Weekend Message');
+  assert.equal(item.feedId, 1107427);
+  assert.equal(item.itunesId, 1115309200);
+  assert.equal(item.audioType, 'application/x-mpegURL');
+  assert.equal(item.start, '2026-12-24T08:35:45Z');
+  assert.equal(item.durationSec, null);
+  assert.equal(item.openUrl, 'https://podcastindexrobot.com/open/1107427/1676801');
+  assert.equal(mapRobotLiveItem(LIVE_MP3).itunesId, null);
+  assert.equal(mapRobotLiveItem({ title: 'no stream' }), null);
+  assert.equal(mapRobotLiveItem(null), null);
+});
+
+test('client liveNow calls live_now with max_results and maps items', async () => {
+  let sent;
+  const client = createRobotClient({
+    throttleMs: 0,
+    fetchImpl: async (url, init) => {
+      sent = JSON.parse(init.body);
+      return toolResponse({ count: 2, live: [LIVE_HLS, LIVE_MP3, { title: 'no stream' }], hints: [] });
+    },
+  });
+  const items = await client.liveNow(20);
+  assert.equal(sent.params.name, 'live_now');
+  assert.deepEqual(sent.params.arguments, { max_results: 20 });
+  assert.equal(items.length, 2);
+  assert.equal(items[0].audioType, 'application/x-mpegURL');
+  assert.equal(items[1].audioType, 'audio/mpeg');
 });

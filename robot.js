@@ -130,6 +130,45 @@ export function mapRobotEpisode(raw, show) {
 }
 
 /**
+ * Map one Podcast Robot live_now item into the app's live-episode shape
+ * (episode-like, so the existing player can play it; `live: true` marks
+ * it as a stream: no duration, no resume position, no download).
+ * Shape verified live 2026-12-24: { episodeId, guid, title, feedId,
+ * feedTitle, feedItunesId?, published, audioUrl, audioType, image,
+ * open: { universal, podcastindex } } inside { count, live: [...] }.
+ * audioType is a mix of audio/mpeg and application/x-mpegURL (HLS).
+ * Returns null when there is no playable stream URL.
+ */
+export function mapRobotLiveItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const audioUrl = raw.audioUrl || '';
+  if (!audioUrl) return null;
+  const itunesId = Number(raw.feedItunesId ?? raw.itunesId);
+  return {
+    episodeId: raw.episodeId ?? null,
+    guid: raw.guid || '',
+    title: raw.title || 'Live show',
+    feedId: raw.feedId ?? null,
+    feedTitle: raw.feedTitle || '',
+    feedUrl: raw.feedUrl || '',
+    published: raw.published || raw.start || '',
+    start: raw.start || raw.published || '',
+    durationSec: null,
+    description: stripTags(raw.description || ''),
+    audioUrl,
+    audioType: raw.audioType || '',
+    link: raw.link || '',
+    image: raw.image || '',
+    itunesId: Number.isFinite(itunesId) && itunesId > 0 ? itunesId : null,
+    openUrl: raw.open?.universal || '',
+    podcastIndexUrl: raw.open?.podcastindex || '',
+    persons: [],
+    live: true,
+    source: 'robot-live',
+  };
+}
+
+/**
  * Parse an MCP streamable-HTTP response body. Handles plain JSON and
  * SSE framing (`data: {...}` lines); returns the last JSON-RPC message
  * carrying a result or error. Throws on unparseable bodies.
@@ -198,7 +237,7 @@ export function createRobotClient({
   prefs = null,
   timeoutMs = 12000,
   throttleMs = 1050,
-  appVersion = '1.4.0',
+  appVersion = '1.5.0',
 } = {}) {
   const doFetch = fetchImpl || ((...args) => fetch(...args));
   let sessionId = null;
@@ -348,6 +387,17 @@ export function createRobotClient({
         feed: String(feedRef), max_results: max, full_text: true,
       });
       return (data.episodes || []).map((ep) => mapRobotEpisode(ep, show)).filter(Boolean);
+    },
+
+    /**
+     * Shows streaming live right now (Podcasting 2.0 liveItem), via the
+     * live_now tool. Returns mapped live items with a stream URL.
+     * Live status changes fast; callers should refresh about once a
+     * minute while the list is on screen, not faster (fair-use limit).
+     */
+    async liveNow(limit = 20) {
+      const data = await call('live_now', { max_results: limit });
+      return (data.live || []).map(mapRobotLiveItem).filter(Boolean);
     },
 
     /** Recently published episodes across the index. */

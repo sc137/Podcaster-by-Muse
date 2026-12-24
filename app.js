@@ -5,7 +5,7 @@
 // Data sources, in order of preference:
 //   1. Podcast Robot MCP (https://podcastindexrobot.com/mcp) — keyless
 //      Podcast Index data: search, trending, show metadata, episode
-//      lists. Browser access is per-origin allow-listed;
+//      lists, and live shows (live_now). Browser access is per-origin allow-listed;
 //      https://sc137.github.io was added 2026-12-23 (verified live).
 //      See robot.js for protocol details and the domain-move caveat.
 //   2. Each show's RSS feed directly (richest data: full show notes,
@@ -30,13 +30,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -367,6 +367,40 @@ function parseRss(xmlText, feedUrl) {
     explicit: /^(yes|true|explicit)$/i.test(childText(channel, ['itunes:explicit'])),
     funding,
   };
+  // Podcasting 2.0 live streams: <podcast:liveItem status="live"
+  // start="..." end="..."> with title/enclosure/link children, a direct
+  // child of <channel> (not an <item>, so it never enters the episode
+  // list). Only a currently-live item is surfaced; scheduled/ended
+  // items are parsed but not shown as live.
+  const liveItems = [...channel.getElementsByTagName('podcast:liveItem')]
+    .filter((el) => el.parentNode === channel)
+    .map((el) => {
+      const enclosure = el.getElementsByTagName('enclosure')[0];
+      const start = el.getAttribute('start') || '';
+      const end = el.getAttribute('end') || '';
+      return {
+        status: (el.getAttribute('status') || '').toLowerCase(),
+        start,
+        end,
+        title: childText(el, ['title']) || 'Live show',
+        guid: childText(el, ['guid']),
+        description: stripHtml(childText(el, ['description'])),
+        audioUrl: enclosure?.getAttribute('url') || '',
+        audioType: enclosure?.getAttribute('type') || '',
+        link: childText(el, ['link']),
+        image: el.getElementsByTagName('itunes:image')[0]?.getAttribute('href') || channelImage,
+        feedUrl,
+        published: start,
+        durationSec: null,
+        persons: [],
+        live: true,
+        source: 'rss-live',
+      };
+    })
+    .filter((item) => item.audioUrl);
+  const nowMs = Date.now();
+  show.liveItem = liveItems.find((item) => item.status === 'live'
+    && (!item.end || Number.isNaN(Date.parse(item.end)) || Date.parse(item.end) > nowMs)) || null;
   const episodes = [...channel.getElementsByTagName('item')].map((item) => {
     const enclosure = item.getElementsByTagName('enclosure')[0];
     const epImage = item.getElementsByTagName('itunes:image')[0]?.getAttribute('href') || channelImage;
@@ -592,6 +626,7 @@ async function refreshDownloadIndex() {
 
 const downloading = new Set();
 async function downloadEpisode(ep, show) {
+  if (ep.live) { toast('Live shows cannot be downloaded — they are only on now.'); return; }
   const key = episodeKey(ep);
   if (downloading.has(key) || downloadedKeys.has(key)) return;
   downloading.add(key);
@@ -641,6 +676,83 @@ let sleepTimerId = null;
 let sleepAtEpisodeEnd = false;
 let lastProgressSave = 0;
 
+// Live streams: audio/mpeg plays directly. HLS (application/x-mpegURL,
+// .m3u8) plays natively in Safari/iOS; Chromium/Firefox need hls.js,
+// vendored pinned at vendor/hls.min.js (v1.7.5, Apache-2.0, license in
+// vendor/hls.js-LICENSE.txt) and lazy-loaded only when an HLS stream is
+// actually played, so the ~625 KB library costs nothing otherwise. It
+// is deliberately not in the service-worker precache; the worker's
+// runtime cache keeps a copy after first use.
+let hlsInstance = null;
+let hlsScriptPromise = null;
+function destroyHls() {
+  if (hlsInstance) {
+    try { hlsInstance.destroy(); } catch { /* already gone */ }
+    hlsInstance = null;
+  }
+}
+function loadHlsScript() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (!hlsScriptPromise) {
+    hlsScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'vendor/hls.min.js';
+      script.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error('HLS library did not load.')));
+      script.onerror = () => { hlsScriptPromise = null; reject(new Error('HLS library could not be loaded.')); };
+      document.head.appendChild(script);
+    });
+  }
+  return hlsScriptPromise;
+}
+const nativeHls = () => Boolean(
+  audio.canPlayType('application/vnd.apple.mpegurl')
+  || audio.canPlayType('application/x-mpegURL'),
+);
+
+/**
+ * Point the audio element at a stream/episode URL, attaching hls.js
+ * when needed. Throws with a user-readable message when this browser
+ * cannot play the stream at all.
+ */
+async function attachAudioSource(ep) {
+  destroyHls();
+  if (!isHlsStream(ep.audioUrl, ep.audioType) || nativeHls()) {
+    audio.src = ep.audioUrl;
+    return;
+  }
+  const Hls = await loadHlsScript().catch(() => null);
+  if (!Hls || !Hls.isSupported()) {
+    throw new Error('This live stream uses HLS, which this browser cannot play.');
+  }
+  audio.removeAttribute('src');
+  hlsInstance = new Hls({ enableWorker: true });
+  hlsInstance.on(Hls.Events.ERROR, (event, data) => {
+    if (!data?.fatal) return;
+    if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+      // Transient network trouble is common on live streams; retry the
+      // manifest/segments before giving up.
+      try { hlsInstance?.startLoad(); return; } catch { /* fall through */ }
+    }
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+      try { hlsInstance?.recoverMediaError(); return; } catch { /* fall through */ }
+    }
+    toast('Live stream interrupted. It may have ended, or the connection dropped.', 5000);
+    updatePlayerUi();
+  });
+  hlsInstance.loadSource(ep.audioUrl);
+  hlsInstance.attachMedia(audio);
+  // Wait briefly for the manifest so audio.play() has something to
+  // play; on timeout/error, fall through and let play() surface it.
+  const instance = hlsInstance;
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 10000);
+    instance.once(Hls.Events.MANIFEST_PARSED, () => { clearTimeout(timer); resolve(); });
+    instance.once(Hls.Events.ERROR, (event, data) => {
+      if (data?.fatal) { clearTimeout(timer); resolve(); }
+    });
+  });
+}
+
 function isSubscribed(feedUrl) {
   const key = normalizeFeedUrl(feedUrl);
   return subscriptions.some((s) => normalizeFeedUrl(s.feedUrl) === key);
@@ -661,15 +773,26 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   saveCurrentProgress();
   current = { ep: snapshotEpisode(ep), show: snapshotShow(show) };
   if (currentObjectUrl) { URL.revokeObjectURL(currentObjectUrl); currentObjectUrl = null; }
-  const downloaded = await downloadGet(key);
-  if (downloaded?.blob) {
-    currentObjectUrl = URL.createObjectURL(downloaded.blob);
-    audio.src = currentObjectUrl;
-  } else {
-    audio.src = ep.audioUrl;
+  destroyHls();
+  const downloaded = ep.live ? null : await downloadGet(key);
+  try {
+    if (downloaded?.blob) {
+      currentObjectUrl = URL.createObjectURL(downloaded.blob);
+      audio.src = currentObjectUrl;
+    } else {
+      await attachAudioSource(ep);
+    }
+  } catch (e) {
+    toast(e.message || 'This stream cannot be played in this browser.', 5000);
+    updatePlayerUi();
+    render();
+    return;
   }
-  audio.playbackRate = settings.speed || 1;
-  const resumeAt = startAt ?? progress[key]?.pos ?? 0;
+  // Live streams have no position to resume or save; clear any stale
+  // progress entry so Continue listening never shows a bogus position.
+  if (ep.live && progress[key]) { delete progress[key]; saveProgress(); }
+  audio.playbackRate = ep.live ? 1 : (settings.speed || 1);
+  const resumeAt = ep.live ? 0 : (startAt ?? progress[key]?.pos ?? 0);
   const onMeta = () => {
     audio.removeEventListener('loadedmetadata', onMeta);
     if (resumeAt > 5 && (!audio.duration || resumeAt < audio.duration - 10)) {
@@ -681,7 +804,9 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
   try {
     await audio.play();
   } catch (e) {
-    toast(`Playback failed: ${e.message || 'the audio host may be unreachable.'}`, 5000);
+    toast(ep.live
+      ? 'Live stream could not start. It may have ended, or the stream host is unreachable.'
+      : `Playback failed: ${e.message || 'the audio host may be unreachable.'}`, 5000);
   }
   setMediaSession();
   updatePlayerUi();
@@ -689,7 +814,7 @@ async function playEpisode(ep, show, { startAt = null } = {}) {
 }
 
 function saveCurrentProgress() {
-  if (!current || !Number.isFinite(audio.currentTime)) return;
+  if (!current || current.ep.live || !Number.isFinite(audio.currentTime)) return;
   const key = episodeKey(current.ep);
   if (audio.currentTime > 3) {
     progress[key] = {
@@ -703,15 +828,22 @@ function saveCurrentProgress() {
   }
 }
 
-function togglePlay() {
+async function togglePlay() {
   if (!current) return;
-  if (audio.paused) audio.play().catch(() => {});
-  else audio.pause();
+  if (audio.paused) {
+    if (current.ep.live) {
+      // Rejoin at the live edge instead of resuming a stale buffer.
+      try { await attachAudioSource(current.ep); } catch (e) { toast(e.message, 5000); return; }
+    }
+    audio.play().catch(() => {});
+  } else {
+    audio.pause();
+  }
   updatePlayerUi();
 }
 
 function seekBy(delta) {
-  if (!current) return;
+  if (!current || current.ep.live) return;
   audio.currentTime = clamp(audio.currentTime + delta, 0, audio.duration || Infinity);
   updatePlayerUi();
 }
@@ -764,7 +896,7 @@ function setMediaSession() {
     pause: () => audio.pause(),
     seekbackward: (d) => seekBy(-(d.seekOffset || settings.skipBack)),
     seekforward: (d) => seekBy(d.seekOffset || settings.skipForward),
-    seekto: (d) => { if (Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; },
+    seekto: (d) => { if (!current.ep.live && Number.isFinite(d.seekTime)) audio.currentTime = d.seekTime; },
     previoustrack: () => seekBy(-settings.skipBack),
     nexttrack: () => playNextInQueue(),
   };
@@ -785,6 +917,7 @@ async function playNextInQueue() {
 }
 
 function addToQueue(ep, show) {
+  if (ep.live) { toast('Live shows cannot be queued — they are only on now.'); return; }
   queue.push({ ep: snapshotEpisode(ep), show: snapshotShow(show) });
   saveQueue();
   toast(`Queued. ${queue.length} up next.`);
@@ -797,7 +930,7 @@ audio.addEventListener('timeupdate', () => {
     lastProgressSave = Date.now();
     saveCurrentProgress();
   }
-  if ('mediaSession' in navigator && Number.isFinite(audio.duration) && audio.duration > 0) {
+  if ('mediaSession' in navigator && !current?.ep.live && Number.isFinite(audio.duration) && audio.duration > 0) {
     try {
       navigator.mediaSession.setPositionState({
         duration: audio.duration,
@@ -811,7 +944,21 @@ audio.addEventListener('play', updatePlayerUi);
 audio.addEventListener('pause', () => { saveCurrentProgress(); updatePlayerUi(); });
 audio.addEventListener('loadedmetadata', updatePlayerUi);
 audio.addEventListener('progress', updatePlayerUi);
+audio.addEventListener('error', () => {
+  if (current?.ep.live && !audio.paused) {
+    toast('Live stream interrupted. It may have ended, or the connection dropped.', 5000);
+  }
+  updatePlayerUi();
+});
 audio.addEventListener('ended', async () => {
+  if (current?.ep.live) {
+    // A live stream ending is not an episode finishing: no played mark,
+    // no queue advance, no progress.
+    toast('Live stream ended.');
+    updatePlayerUi();
+    render();
+    return;
+  }
   if (current) markPlayed(episodeKey(current.ep), true);
   if (sleepAtEpisodeEnd) {
     sleepAtEpisodeEnd = false;
@@ -848,20 +995,39 @@ function updatePlayerUi() {
   mini.classList.remove('hidden');
   document.body.classList.add('has-mini');
   const art = current.ep.image || current.show?.image || 'icon.svg';
+  const live = Boolean(current.ep.live);
+  document.body.classList.toggle('live-playing', live);
   $('#miniArt').src = art;
   $('#miniTitle').textContent = current.ep.title;
-  $('#miniShow').textContent = current.show?.title || '';
+  $('#miniShow').textContent = live
+    ? `● LIVE · ${current.show?.title || ''}`
+    : (current.show?.title || '');
   const playing = !audio.paused && !audio.ended;
   $('#miniPlay').textContent = playing ? '❚❚' : '▶';
   $('#playBtn').textContent = playing ? '❚❚' : '▶';
-  const dur = Number.isFinite(audio.duration) ? audio.duration : (current.ep.durationSec || 0);
+  const dur = live ? 0 : (Number.isFinite(audio.duration) ? audio.duration : (current.ep.durationSec || 0));
   const pos = audio.currentTime || 0;
-  $('#miniProgressBar').style.width = dur ? `${(pos / dur) * 100}%` : '0%';
+  $('#miniProgressBar').style.width = live ? '100%' : (dur ? `${(pos / dur) * 100}%` : '0%');
   $('#sheetArt').src = art;
   $('#sheetTitle').textContent = current.ep.title;
   $('#sheetShow').textContent = current.show?.title || '';
-  $('#sheetMeta').textContent = [formatDate(current.ep.published), dur ? formatDuration(dur) : '']
-    .filter(Boolean).join(' · ');
+  $('#sheetLive').classList.toggle('hidden', !live);
+  const started = current.ep.start || current.ep.published;
+  $('#sheetMeta').textContent = live
+    ? ['Live now', started ? `started ${new Date(started).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : '']
+      .filter(Boolean).join(' · ')
+    : [formatDate(current.ep.published), dur ? formatDuration(dur) : '']
+      .filter(Boolean).join(' · ');
+  // Live: no seek bar, no skip, no speed, no download/played/notes.
+  $('#seekWrap').classList.toggle('hidden', live);
+  for (const id of ['#miniBack', '#miniFwd', '#backBtn2', '#fwdBtn2', '#prevBtn']) {
+    $(id).disabled = live;
+    $(id).classList.toggle('dimmed', live);
+  }
+  $('#speedSel').disabled = live;
+  $('#sheetDownloadBtn').classList.toggle('hidden', live);
+  $('#sheetPlayedBtn').classList.toggle('hidden', live);
+  $('#sheetNotesBtn').classList.toggle('hidden', live);
   if (!seekScrubbing) {
     const seek = $('#seek');
     seek.value = dur ? String(Math.round((pos / dur) * 1000)) : '0';
@@ -908,7 +1074,7 @@ function renderQueue() {
 // ------------------------------------------------------------------ views
 let route = { name: 'library' };
 const routeStack = [];
-let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '' };
+let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0 };
 let showState = { show: null, data: null, error: '', loading: false };
 let episodeState = { ep: null, show: null, notes: null, notesError: '', chapters: null, transcript: null, loadingNotes: false };
 
@@ -933,7 +1099,7 @@ function showCard(show) {
   return `
   <button class="showcard" data-action="open-show" data-feed="${esc(show.feedUrl)}">
     <img src="${esc(show.image || 'icon.svg')}" alt="" loading="lazy">
-    <span class="title">${esc(show.title)}${isNewEpisode(show.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
+    <span class="title">${esc(show.title)}${liveForFeedId(show.feedId) ? '<span class="badge live-badge">● LIVE</span>' : ''}${isNewEpisode(show.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
     <span class="sub">${esc(show.author || '')}</span>
   </button>`;
 }
@@ -979,6 +1145,80 @@ function registerEpisodes(episodes, show) {
 const showRegistry = new Map(); // feedUrl -> show
 function registerShows(shows) {
   for (const s of shows) if (s?.feedUrl) showRegistry.set(s.feedUrl, s);
+}
+
+// ------------------------------------------------------------ live shows
+// Podcast Robot live_now (keyless). Items are episode-like with
+// live: true; the show snapshot is built from feedTitle/feedId/image
+// because live_now does not carry a feed URL.
+const liveRegistry = new Map(); // episodeKey -> {ep, show}
+function registerLive(items) {
+  for (const ep of items) {
+    liveRegistry.set(episodeKey(ep), {
+      ep,
+      show: {
+        feedId: ep.feedId ?? null,
+        title: ep.feedTitle || ep.title,
+        author: '',
+        feedUrl: ep.feedUrl || '',
+        image: ep.image || '',
+        itunesId: ep.itunesId ?? null,
+      },
+    });
+  }
+}
+function liveForFeedId(feedId) {
+  if (!feedId || !discoverState.live?.length) return null;
+  return discoverState.live.find((item) => String(item.feedId) === String(feedId)) || null;
+}
+const LIVE_TTL = 60 * 1000;
+let liveLoading = false;
+async function loadLive({ force = false } = {}) {
+  if (liveLoading) return;
+  if (!force && discoverState.live !== null && Date.now() - discoverState.liveAt < LIVE_TTL) return;
+  liveLoading = true;
+  try {
+    const items = await robot.liveNow(20);
+    discoverState.live = items;
+    discoverState.liveAt = Date.now();
+    registerLive(items);
+  } catch {
+    // Robot unavailable: hide the section; Discover fallbacks unchanged.
+    if (discoverState.live === null) discoverState.live = [];
+    discoverState.liveAt = Date.now();
+  } finally {
+    liveLoading = false;
+  }
+  if (['discover', 'library', 'show'].includes(route.name)) render();
+}
+function liveCard(ep) {
+  const key = episodeKey(ep);
+  const isCurrent = current && episodeKey(current.ep) === key;
+  const isPlaying = isCurrent && !audio.paused;
+  const started = ep.start || ep.published;
+  const startedText = started
+    ? `started ${new Date(started).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
+    : '';
+  return `
+  <button class="showcard livecard" data-action="play-live" data-key="${esc(key)}"
+    aria-label="${isPlaying ? 'Pause' : 'Play'} live show ${esc(ep.title)} from ${esc(ep.feedTitle || '')}">
+    <span class="liveart">
+      <img src="${esc(ep.image || 'icon.svg')}" alt="" loading="lazy">
+      <span class="badge live-badge">● LIVE</span>
+      <span class="liveplay" aria-hidden="true">${isPlaying ? '❚❚' : '▶'}</span>
+    </span>
+    <span class="title">${esc(ep.title)}</span>
+    <span class="sub">${esc(ep.feedTitle || '')}${startedText ? ` · ${esc(startedText)}` : ''}</span>
+  </button>`;
+}
+function liveSectionHtml() {
+  const live = discoverState.live;
+  if (live === null) return '<h2>Live now</h2><p class="spinner">Checking who is live…</p>';
+  if (!live.length) return '';
+  return `<h2>Live now <span class="badge live-badge">● LIVE</span>
+      <button class="btn small" data-action="refresh-live" style="float:right">Refresh</button></h2>
+    <div class="hscroll">${live.slice(0, 20).map(liveCard).join('')}</div>
+    <p class="muted small">Live podcast streams, via Podcast Robot. Tap to listen now.</p>`;
 }
 
 function libraryView() {
@@ -1027,7 +1267,7 @@ function libraryView() {
       <button class="row" data-action="open-show" data-feed="${esc(sub.feedUrl)}">
         <img src="${esc(sub.image || 'icon.svg')}" alt="" loading="lazy">
         <span class="grow">
-          <span class="title">${esc(sub.title)}${isNewEpisode(sub.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
+          <span class="title">${esc(sub.title)}${liveForFeedId(sub.feedId) ? '<span class="badge live-badge">● LIVE</span>' : ''}${isNewEpisode(sub.feedUrl) ? '<span class="badge">NEW</span>' : ''}</span>
           <span class="sub">${esc(sub.author || sub.feedUrl)}</span>
         </span>
         <span aria-hidden="true">›</span>
@@ -1059,6 +1299,7 @@ function discoverView() {
       : '<p class="muted">No shows found for that search.</p>';
     return html;
   }
+  html += liveSectionHtml();
   html += '<h2>Trending</h2>';
   if (trending?.length) {
     html += `<div class="hscroll">${trending.map(showCard).join('')}</div>`;
@@ -1079,6 +1320,7 @@ function discoverView() {
 }
 
 async function loadDiscover() {
+  loadLive();
   if (discoverState.results !== null) return;
   if (!discoverState.trending && !discoverState.trendingError) {
     trendingShows(20)
@@ -1101,6 +1343,39 @@ async function loadDiscover() {
     }
     if (route.name === 'discover') render();
   }
+}
+
+function liveBannerHtml(show) {
+  const fromRss = show.liveItem?.audioUrl ? show.liveItem : null;
+  const fromRobot = liveForFeedId(show.feedId);
+  const ep = fromRss || fromRobot;
+  if (!ep) return '';
+  if (fromRss) {
+    liveRegistry.set(episodeKey(ep), { ep, show });
+  }
+  const key = episodeKey(ep);
+  const isPlaying = current && episodeKey(current.ep) === key && !audio.paused;
+  return `<div class="notice livebanner">
+    <p style="margin:0"><span class="badge live-badge">● LIVE</span>
+      <strong>${esc(ep.title)}</strong> is streaming now.</p>
+    <div class="actions">
+      <button class="btn primary" data-action="play-live" data-key="${esc(key)}">${isPlaying ? '❚❚ Pause live' : '▶ Listen live'}</button>
+    </div>
+  </div>`;
+}
+
+// Best-effort: read the feed directly for a podcast:liveItem the Robot
+// episode list does not carry. Silent on CORS/network failure; the
+// live_now feedId match above still badges known-live shows.
+async function checkShowLiveItem(show) {
+  if (!show?.feedUrl || show.liveItem) return;
+  try {
+    const { show: rssShow } = await fetchRss(show.feedUrl);
+    if (rssShow.liveItem && showState.show?.feedUrl === show.feedUrl) {
+      showState.show = { ...showState.show, liveItem: rssShow.liveItem };
+      if (route.name === 'show' && route.feedUrl === show.feedUrl) render();
+    }
+  } catch { /* feed blocked or offline: no badge from RSS */ }
 }
 
 function showView() {
@@ -1127,6 +1402,7 @@ function showView() {
         </div>
       </div>
     </div>
+    ${liveBannerHtml(show)}
     ${show.description ? `<p>${esc(show.description)}</p>` : ''}
     <h2>Episodes${data ? ` <span class="muted small">via ${esc(data.source)}</span>` : ''}</h2>
     ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
@@ -1156,6 +1432,8 @@ async function openShow(feedUrl) {
       latestByFeed[feedUrl] = snapshotEpisode(data.episodes[0]);
       saveLatest();
     }
+    loadLive();
+    if (data.source !== 'RSS feed') checkShowLiveItem(data.show);
   } catch (e) {
     showState = { show: hint, data: null, error: e.message, loading: false };
   }
@@ -1898,7 +2176,7 @@ function settingsView() {
     </div>
     <p class="hint">Run setup again reopens the welcome setup (your current topics are prefilled).</p>
     <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads and Podcast Index key are kept.</p>
-    <p class="muted">Static PWA — no server of its own. Search, trending, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
+    <p class="muted">Static PWA — no server of its own. Search, trending, live shows, and episode lists come from Podcast Robot (keyless Podcast Index data); if it is unavailable, the app falls back to your own Podcast Index API key (optional, above), then to the Apple Podcasts directory. Episodes come from Podcast Robot, then directly from each show's RSS feed, then Podcast Index (when configured), then Apple Podcasts lookup. Show notes, chapters, transcripts, people and soundbites come only from the RSS feed, so they are unavailable for shows whose feed host blocks browser access (CORS) — those shows still list and stream episodes via Apple when the show is in Apple's directory under the same feed URL. Downloads of CORS-blocked audio remain unavailable; streaming usually still works.</p>`;
 }
 
 // ------------------------------------------------------------------ render
@@ -1951,6 +2229,7 @@ async function handleAction(action, el) {
       routeStack.length = 0;
       navigate({ name: el.dataset.tab }, { replace: true });
       if (el.dataset.tab === 'discover') loadDiscover();
+      if (el.dataset.tab === 'library') loadLive();
       if (el.dataset.tab === 'downloads') { downloadsList = await refreshDownloadIndex(); render(); }
       break;
     }
@@ -1968,6 +2247,15 @@ async function handleAction(action, el) {
       render();
       break;
     }
+    case 'play-live': {
+      const entry = liveRegistry.get(key);
+      if (!entry) break;
+      if (current && episodeKey(current.ep) === key) togglePlay();
+      else await playEpisode(entry.ep, entry.show);
+      render();
+      break;
+    }
+    case 'refresh-live': loadLive({ force: true }); break;
     case 'play-latest': {
       const eps = showState.data?.episodes;
       if (eps?.length) await playEpisode(eps[0], showState.data.show);
@@ -2198,7 +2486,7 @@ async function handleAction(action, el) {
         autoCheck: true, backgroundCheck: true,
         piApiKey: '', piApiSecret: '', onboarded: false,
       };
-      discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '' };
+      discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0 };
       episodeCache.clear();
       mirrorToIdb();
       toast('All local data erased.');
@@ -2338,7 +2626,7 @@ $('#miniFwd').addEventListener('click', () => seekBy(settings.skipForward));
 $('#backBtn2').addEventListener('click', () => seekBy(-settings.skipBack));
 $('#fwdBtn2').addEventListener('click', () => seekBy(settings.skipForward));
 $('#nextBtn').addEventListener('click', playNextInQueue);
-$('#prevBtn').addEventListener('click', () => { audio.currentTime = 0; });
+$('#prevBtn').addEventListener('click', () => { if (!current?.ep.live) audio.currentTime = 0; });
 $('#miniInfo').addEventListener('click', () => {
   $('#playerSheet').classList.remove('hidden');
   renderQueue();
@@ -2350,15 +2638,15 @@ $('#sheetQueueBtn').addEventListener('click', () => {
   renderQueue();
 });
 $('#sheetNotesBtn').addEventListener('click', () => {
-  if (!current) return;
+  if (!current || current.ep.live) return;
   $('#playerSheet').classList.add('hidden');
   openEpisode(current.ep, current.show);
 });
 $('#sheetDownloadBtn').addEventListener('click', () => {
-  if (current && !downloadedKeys.has(episodeKey(current.ep))) downloadEpisode(current.ep, current.show);
+  if (current && !current.ep.live && !downloadedKeys.has(episodeKey(current.ep))) downloadEpisode(current.ep, current.show);
 });
 $('#sheetPlayedBtn').addEventListener('click', () => {
-  if (!current) return;
+  if (!current || current.ep.live) return;
   const key = episodeKey(current.ep);
   markPlayed(key, !played.has(key));
   updatePlayerUi();
@@ -2371,6 +2659,7 @@ seekEl.addEventListener('input', () => {
   if (dur) $('#timeNow').textContent = formatTime((Number(seekEl.value) / 1000) * dur);
 });
 seekEl.addEventListener('change', () => {
+  if (current?.ep.live) { seekScrubbing = false; return; }
   const dur = Number.isFinite(audio.duration) ? audio.duration : (current?.ep.durationSec || 0);
   if (dur) audio.currentTime = (Number(seekEl.value) / 1000) * dur;
   seekScrubbing = false;
@@ -2378,7 +2667,7 @@ seekEl.addEventListener('change', () => {
 });
 $('#speedSel').addEventListener('change', (e) => {
   settings.speed = Number(e.target.value) || 1;
-  audio.playbackRate = settings.speed;
+  if (!current?.ep.live) audio.playbackRate = settings.speed;
   saveSettings();
 });
 $('#sleepSel').addEventListener('change', (e) => setSleepTimer(e.target.value));
@@ -2408,6 +2697,10 @@ async function init() {
   registerShows(subscriptions);
   await refreshDownloadIndex();
   render();
+  loadLive();
+  setInterval(() => {
+    if (!document.hidden && ['discover', 'library'].includes(route.name)) loadLive();
+  }, LIVE_TTL);
   mirrorToIdb();
   // Resolve Apple ids / missing metadata for existing subscriptions in the
   // background (throttled, cached) so the Apple episode fallback is ready

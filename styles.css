@@ -269,3 +269,21 @@ body.onboarding-active { padding-bottom: env(safe-area-inset-bottom); }
   width: 100%; padding: 12px 14px; border: 1px solid var(--border);
   border-radius: 999px; font: inherit; background: var(--surface); color: var(--text);
 }
+
+/* Live shows */
+.badge.live-badge { background: var(--accent); color: #fff; letter-spacing: 0.04em; }
+.livecard .liveart { position: relative; display: block; }
+.livecard .liveart img { width: 128px; height: 128px; border-radius: 14px; object-fit: cover; background: var(--surface-2); display: block; }
+.livecard .live-badge { position: absolute; top: 8px; left: 8px; margin-left: 0; padding: 3px 8px; font-size: 0.72rem; }
+.livecard .liveplay {
+  position: absolute; right: 8px; bottom: 8px; width: 44px; height: 44px;
+  border-radius: 50%; background: var(--accent); color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 1.05rem;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.35);
+}
+.livebanner { border-color: var(--accent); background: var(--accent-soft); }
+.livebanner .live-badge { margin-left: 0; margin-right: 6px; }
+#sheetLive { margin-left: 0; font-size: 0.8rem; padding: 3px 10px; }
+body.live-playing .mini-progress > span { background: var(--accent); }
+.dimmed { opacity: 0.35; }
+.iconbtn[disabled], .skipbtn[disabled] { cursor: default; }

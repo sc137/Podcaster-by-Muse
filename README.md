@@ -36,6 +36,13 @@ regular app (see [Quick start](#quick-start)).
 - **Discover** — search for shows, browse trending podcasts, and explore
   topic rows you choose during setup (technology, artificial intelligence,
   cyber security, macOS, and TWiT by default; editable in Settings).
+- **Live shows** — a "Live now" row in Discover lists podcast streams
+  that are on the air right now (Podcasting 2.0 live items, via Podcast
+  Robot); tap to listen in the regular player. Subscribed shows that are
+  live get a LIVE badge in your Library and a listen-live button on
+  their show page. Both MP3 streams and HLS streams play (HLS uses your
+  browser's built-in support on Safari/iOS, and a bundled copy of
+  [hls.js](https://github.com/video-dev/hls.js) on Chromium/Firefox).
 - **Library** — your subscriptions with the latest episode per show, NEW
   badges for fresh episodes, and continue-listening with saved positions.
 - **Player** — a mini-player keeps playing while you browse; the full
@@ -82,7 +89,7 @@ regular app (see [Quick start](#quick-start)).
 
 ## How search works (no key needed)
 
-Search, trending, and episode lists are powered by
+Search, trending, live shows, and episode lists are powered by
 [Podcast Robot](https://podcastindexrobot.com/) over the open
 [Podcast Index](https://podcastindex.org/) directory — keyless, with
 nothing to sign up for and nothing to paste.
@@ -126,7 +133,7 @@ of your subscriptions.
   your browser's local storage; downloaded episodes live in the
   browser's IndexedDB.
 - The only network requests are the ones needed to work: Podcast Robot
-  for search, trending, and episode lists (with your topics and followed
+  for search, trending, live shows, and episode lists (with your topics and followed
   shows sent as ranking hints; it stores nothing), Podcast Index or the
   Apple Podcasts directory as fallbacks, and each show's own RSS feed
   and audio host for episodes and playback.
@@ -207,6 +214,7 @@ current version and has a Check for updates button.
 | `app.js` | App logic: data sources, RSS parsing, player, views, OPML UI |
 | `onboarding.js` | First-run setup logic: show/skip decision, platform detection, install instructions |
 | `robot.js` | Podcast Robot MCP client — keyless default source (browser + Node) |
+| `vendor/hls.min.js` | hls.js v1.7.5 (Apache-2.0, license beside it), lazy-loaded only for HLS live streams on Chromium/Firefox |
 | `podcastindex.js` | Podcast Index API client, optional own key fallback (browser + Node) |
 | `apple.js` | Pure Apple lookup mapping/feed-URL matching (browser + Node) |
 | `opml.js` | Pure OPML parse/generate/merge (browser + Node) |
