@@ -870,3 +870,20 @@ export function parseLatestRss(feedXml, feedUrl) {
   show.newestEpisode = episode.published;
   return { show, episode, itemCount };
 }
+
+// Show-page episode list pagination. The full feed is still fetched
+// and parsed on demand; only DOM rendering is capped, so a show with
+// hundreds of episodes does not create hundreds of rows up front.
+export const EPISODE_PAGE_SIZE = 25;
+
+export function episodePage(total, visibleCount, pageSize = EPISODE_PAGE_SIZE) {
+  const count = Math.max(0, Math.floor(Number(total) || 0));
+  const size = Math.max(1, Math.floor(Number(pageSize) || EPISODE_PAGE_SIZE));
+  const requested = Math.floor(Number(visibleCount) || size);
+  const visible = Math.min(count, Math.max(Math.min(size, count), requested));
+  return {
+    visible,
+    remaining: count - visible,
+    nextVisible: Math.min(count, visible + size),
+  };
+}

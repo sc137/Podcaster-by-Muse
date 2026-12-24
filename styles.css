@@ -132,6 +132,8 @@ main h2:first-child { margin-top: 4px; }
 .empty h3, .notice h3 { margin: 0 0 6px; font-size: 1.08rem; }
 .notice.warn { background: #fff8e6; border-color: #ecd9a0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.show-episode-count { text-align: center; margin: 14px 0 0; }
+.actions.show-more-episodes { justify-content: center; margin: 8px 0 18px; }
 
 .searchbar { display: flex; gap: 8px; margin-bottom: 8px; }
 .searchbar input[type="search"], .field input[type="text"], .field input[type="url"], .field input[type="password"], .field textarea {

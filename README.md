@@ -85,7 +85,8 @@ everyone.
   ⏮/⏭ chapter/queue behavior instead).
 - **Show pages** — artwork, subscribe/unsubscribe, play the latest episode
   without subscribing, and a funding/donate button when the show provides
-  one. A per-show volume trim (−6 to +6 dB, under "Show Settings" on
+  one. Long episode lists show the latest 25 first, with a "Show more
+  episodes" button for the rest. A per-show volume trim (−6 to +6 dB, under "Show Settings" on
   the show page and in the player) evens
   out quiet and loud shows; it is remembered per show and included in
   JSON backups. Boost works by reserving a little headroom, so untrimmed

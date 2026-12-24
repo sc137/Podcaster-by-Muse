@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, upgradeArtworkUrl, pickArtwork, validateProxyTemplate, isProxyConfigured, fetchFeedText, parseLatestRss } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, normalizeDownloadRetention, normalizeShowDownloadRetention, normalizeShowDownloadRetentionMap, effectiveDownloadRetention, afterFinishingDecision, selectKeepLatestPrune, isPrivateFeedUrl, safeHttpUrl, upgradeArtworkUrl, pickArtwork, validateProxyTemplate, isProxyConfigured, fetchFeedText, parseLatestRss, EPISODE_PAGE_SIZE, episodePage } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.12.5';
+const APP_VERSION = '1.12.6';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2167,6 +2167,10 @@ let route = { name: 'library' };
 const routeStack = [];
 let discoverState = { query: '', results: null, note: '', topics: new Map(), trending: null, trendingError: '', live: null, liveAt: 0, liveError: '', liveUpdatedAt: 0 };
 let showState = { show: null, data: null, error: '', loading: false };
+// Rendered episode rows on the show page, capped in pages of
+// EPISODE_PAGE_SIZE. Reset when a different show is opened; kept
+// across refresh/re-render of the same show.
+let showEpisodePage = { feedUrl: '', visibleCount: EPISODE_PAGE_SIZE };
 let episodeState = { ep: null, show: null, notes: null, notesError: '', chapters: null, transcript: null, loadingNotes: false };
 
 function navigate(next, { replace = false } = {}) {
@@ -2619,7 +2623,10 @@ function showView() {
   if (!show) return '<p class="spinner">Loading show…</p>';
   const subscribed = isSubscribed(show.feedUrl);
   const episodes = data?.episodes || [];
-  if (episodes.length) registerEpisodes(episodes, data.show);
+  const page = episodePage(episodes.length,
+    showEpisodePage.feedUrl === show.feedUrl ? showEpisodePage.visibleCount : EPISODE_PAGE_SIZE);
+  const visibleEpisodes = episodes.slice(0, page.visible);
+  if (visibleEpisodes.length) registerEpisodes(visibleEpisodes, data.show);
   return `
     <div class="showhead">
       <div class="artwrap">
@@ -2650,11 +2657,19 @@ function showView() {
           : 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts. Settings → Advanced can add your own feed proxy for hosts that do not allow browsers to read feeds directly.')
         : 'Some feed hosts do not allow browsers to read their feeds directly, and not every show is in the Apple Podcasts directory under this exact feed URL.'}</p></div>` : ''}
     ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser, so episodes come from ${esc(data.source)}.${esc(proxyTriedNote(data.rssError))} Full show notes, chapters, transcripts, people and soundbites need the feed itself and are unavailable for this show here.</p></div>` : ''}
-    ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}
+    ${visibleEpisodes.map((ep) => episodeRow(ep, data.show)).join('')}
+    ${page.remaining ? `
+      <p class="muted small show-episode-count" role="status">Showing ${page.visible} of ${episodes.length} episodes</p>
+      <div class="actions show-more-episodes">
+        <button class="btn" data-action="show-more-episodes">Show more episodes (${page.remaining} remaining)</button>
+      </div>` : ''}
     ${show.feedUrl ? trimDisclosureHtml(show.feedUrl) : ''}`;
 }
 
 async function openShow(feedUrl) {
+  if (showEpisodePage.feedUrl !== feedUrl) {
+    showEpisodePage = { feedUrl, visibleCount: EPISODE_PAGE_SIZE };
+  }
   const hint = showRegistry.get(feedUrl)
     || subscriptions.find((s) => s.feedUrl === feedUrl)
     || { feedUrl, title: feedUrl };
@@ -4051,6 +4066,26 @@ async function handleAction(action, el) {
       } else if (ep && show) {
         await playEpisode(ep, show, { startAt: seconds });
       }
+      break;
+    }
+    case 'show-more-episodes': {
+      const feedUrl = showState.show?.feedUrl;
+      const episodes = showState.data?.episodes || [];
+      if (!feedUrl || !episodes.length) break;
+      const page = episodePage(episodes.length,
+        showEpisodePage.feedUrl === feedUrl ? showEpisodePage.visibleCount : EPISODE_PAGE_SIZE);
+      if (page.nextVisible <= page.visible) break;
+      const firstNew = episodes[page.visible];
+      showEpisodePage = { feedUrl, visibleCount: page.nextVisible };
+      render();
+      // Focus the first newly revealed episode so keyboard and
+      // screen-reader users land where the new rows begin instead
+      // of losing focus when the button is replaced.
+      const firstNewKey = firstNew ? episodeKey(firstNew) : '';
+      const target = firstNewKey
+        ? document.querySelector(`[data-action="open-episode"][data-key="${CSS.escape(firstNewKey)}"]`)
+        : null;
+      (target || document.querySelector('[data-action="show-more-episodes"]'))?.focus();
       break;
     }
     case 'refresh-latest': refreshLatest({ manual: true }); break;
