@@ -1,9 +1,11 @@
 // apple.js — pure helpers for the Apple Podcasts (iTunes Search/Lookup API)
 // fallback. No DOM, no fetch: shared by the PWA (browser) and Node tests.
 //
-// Why this exists: Podcast Robot currently rejects browser Origin headers,
-// and some RSS hosts send no CORS headers, so neither source can list
-// episodes for those shows from a web page. Apple's search and lookup
+// Why this exists: this is the last-resort fallback. Podcast Robot is
+// the keyless default source and the user's own Podcast Index key sits
+// behind it, but Robot access is per-origin allow-listed and some RSS
+// hosts send no CORS headers, so a directory that always answers from a
+// web page is still needed for those shows. Apple's search and lookup
 // endpoints send `Access-Control-Allow-Origin: *` (verified 2026-12-23),
 // and lookup with entity=podcastEpisode returns playable episode audio
 // URLs. Apple-sourced episodes lack RSS-only extras (full show notes,

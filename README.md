@@ -75,29 +75,29 @@ regular app (see [Quick start](#quick-start)).
    - **Mac (Safari):** File → Add to Dock. **Mac (Chrome):** ⋮ → Save and
      share → Install page as app.
 3. **Run the short first-run setup.** Pick the topics you want in
-   Discover, then optionally add a free Podcast Index key (next section).
-   You can also skip setup by importing an OPML file instead, and re-run
-   setup any time from Settings → About → Run setup again.
+   Discover and you're done — search and trending work right away, with
+   no account and no API key. You can also skip setup by importing an
+   OPML file instead, and re-run setup any time from
+   Settings → About → Run setup again.
 
-## Podcast Index: a free key makes search better
+## How search works (no key needed)
 
-[Podcast Index](https://api.podcastindex.org/) is the open directory
-behind this player's search, trending list, and episode data. Because
-the player has no server, it can't hold a shared API key — instead, you
-can add your own free one:
+Search, trending, and episode lists are powered by
+[Podcast Robot](https://podcastindexrobot.com/) over the open
+[Podcast Index](https://podcastindex.org/) directory — keyless, with
+nothing to sign up for and nothing to paste.
 
-1. Create a free account at <https://api.podcastindex.org/>.
-2. Copy your **API Key** and **API Secret** (two different values).
-3. Paste both during first-run setup, or later in
-   Settings → Podcast Index, and tap Save. The setup screen has a
-   Test button so you can confirm it works.
+If Podcast Robot is ever unavailable, the player falls back in order:
 
-Your key and secret are stored only on your device, are sent only to
-Podcast Index, and are excluded from JSON backups.
+1. **Your own Podcast Index API key (optional).** Settings → Podcast
+   Index has a place for a free key and secret from
+   <https://api.podcastindex.org/> (create an account; the key and
+   secret are two different values). It is only a backup — most people
+   never need it. Your key and secret are stored only on your device,
+   are sent only to Podcast Index, and are excluded from JSON backups.
+2. **The Apple Podcasts directory**, for search and episode lists.
 
-No key? No problem — search falls back to the Apple Podcasts directory,
-and subscribing, playing, and downloading all work as usual. Trending
-is the main feature that needs the key.
+Subscribing, playing, and downloading work the same either way.
 
 ## Bring your subscriptions
 
@@ -125,9 +125,11 @@ of your subscriptions.
 - Subscriptions, progress, played marks, queue, and settings live in
   your browser's local storage; downloaded episodes live in the
   browser's IndexedDB.
-- The only network requests are the ones needed to work: Podcast Index
-  (or the Apple Podcasts directory) for search, and each show's own RSS
-  feed and audio host for episodes and playback.
+- The only network requests are the ones needed to work: Podcast Robot
+  for search, trending, and episode lists (with your topics and followed
+  shows sent as ranking hints; it stores nothing), Podcast Index or the
+  Apple Podcasts directory as fallbacks, and each show's own RSS feed
+  and audio host for episodes and playback.
 - Your Podcast Index key and secret never leave the device except in
   requests to Podcast Index itself.
 
@@ -139,10 +141,10 @@ safeguards.
 ## Good to know
 
 - Some feed hosts don't allow browsers to read their RSS directly. When
-  that happens, episode lists fall back to the Apple Podcasts directory
-  and the app says so; full show notes, chapters, and transcripts may be
-  unavailable for those shows, and downloads from some audio hosts may
-  be blocked (streaming usually still works).
+  that happens, episode lists come from Podcast Robot (or the fallbacks
+  above) and the app says so; full show notes, chapters, and transcripts
+  may be unavailable for those shows, and downloads from some audio
+  hosts may be blocked (streaming usually still works).
 - Data is per browser and per device. Use OPML or JSON export/import to
   move between devices.
 
@@ -160,10 +162,16 @@ python3 -m http.server 8000
 ```
 
 Service workers need a secure context; `localhost` counts, as does any
-HTTPS host.
+HTTPS host. Note: Podcast Robot browser access is per-origin
+allow-listed (this site's origin was added 2026-12-23), so on
+`localhost` or a new domain Robot calls return 403 and the app falls
+back to an optional Podcast Index key, then Apple. To get a new origin
+allow-listed, email info@podcastindex.org with the origin and a line
+about the app.
 
-Run the tests (OPML round-trip, Apple fallback helpers, Podcast Index
-client with a stubbed fetch, onboarding logic, version sync):
+Run the tests (OPML round-trip, Apple fallback helpers, Podcast Robot
+and Podcast Index clients with stubbed fetch, onboarding logic,
+version sync):
 
 ```sh
 node --test
@@ -198,7 +206,8 @@ current version and has a Check for updates button.
 | `styles.css` | Light-only, mobile-first styles |
 | `app.js` | App logic: data sources, RSS parsing, player, views, OPML UI |
 | `onboarding.js` | First-run setup logic: show/skip decision, platform detection, install instructions |
-| `podcastindex.js` | Podcast Index API client, bring-your-own-key (browser + Node) |
+| `robot.js` | Podcast Robot MCP client — keyless default source (browser + Node) |
+| `podcastindex.js` | Podcast Index API client, optional own key fallback (browser + Node) |
 | `apple.js` | Pure Apple lookup mapping/feed-URL matching (browser + Node) |
 | `opml.js` | Pure OPML parse/generate/merge (browser + Node) |
 | `util.js` | Pure formatting/timecode helpers (browser + Node) |

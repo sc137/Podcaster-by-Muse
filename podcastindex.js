@@ -1,9 +1,12 @@
-// podcastindex.js — direct Podcast Index API client (bring-your-own-key).
+// podcastindex.js — direct Podcast Index API client (optional own key).
+// Podcast Robot (robot.js) is the keyless default source; this client is
+// the fallback for users who paste their own free key+secret in Settings.
 // Pure helpers + a small client factory; shared by the PWA (browser) and
 // Node tests. No DOM.
 //
-// Why BYOK: this app is a public static site, so a shared API secret cannot
-// be embedded in it. The user pastes a free key+secret from
+// Why bring-your-own-key: this app is a public static site, so a shared
+// API secret cannot be embedded in it. The user may paste a free
+// key+secret from
 // https://api.podcastindex.org/ into Settings; both are stored only in
 // localStorage on the device and sent only to api.podcastindex.org.
 // api.podcastindex.org sends `Access-Control-Allow-Origin: *` and allows
