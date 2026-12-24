@@ -25,3 +25,11 @@ test('scroll padding clears sticky/fixed bars', () => {
   assert.match(css, /scroll-padding-top:/);
   assert.match(css, /scroll-padding-bottom: calc\(var\(--tabbar-h\) \+ var\(--mini-h\)/);
 });
+
+test('funding button label wraps instead of clipping on artwork', () => {
+  const block = css.match(/\.fundingbtn \{([^}]*)\}/)[1];
+  assert.doesNotMatch(block, /white-space:\s*nowrap/);
+  assert.doesNotMatch(block, /text-overflow:\s*ellipsis/);
+  assert.match(block, /min-height: 44px/);
+  assert.match(block, /left: 8px; right: 8px/);
+});

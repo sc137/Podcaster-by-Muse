@@ -144,9 +144,11 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 .fundingbtn {
   position: absolute; left: 8px; right: 8px; bottom: 8px;
   background: var(--accent); color: #fff; text-decoration: none; text-align: center;
-  font-weight: 700; font-size: 0.95rem; padding: 8px 6px; min-height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 10px;
+  font-weight: 700; font-size: 0.95rem; line-height: 1.2; padding: 8px 6px; min-height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 10px;
   box-shadow: 0 2px 10px rgba(0,0,0,0.35);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* Wrap instead of truncating: funding messages ("Support the show")
+     are wider than the artwork overlay, and clipping hides the label. */
+  overflow-wrap: break-word; text-wrap: balance;
 }
 .showhead .meta { min-width: 0; }
 .showhead h2 { margin: 2px 0 4px; font-size: 1.45rem; line-height: 1.25; }
