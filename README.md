@@ -66,7 +66,8 @@ Made by [Sable Cantus](https://cantus.us/projects) ·
   episode instead).
 - **Show pages** — artwork, subscribe/unsubscribe, play the latest episode
   without subscribing, and a funding/donate button when the show provides
-  one. A per-show volume trim (−6 to +6 dB, also in the player) evens
+  one. A per-show volume trim (−6 to +6 dB, under "Show settings" on
+  the show page and in the player) evens
   out quiet and loud shows; it is remembered per show and included in
   JSON backups. Boost works by reserving a little headroom, so untrimmed
   shows play slightly below full volume — turn the device volume up to

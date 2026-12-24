@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -958,6 +958,8 @@ function syncTrimUi() {
     sheetSlider.disabled = !feedUrl;
     if (Number(sheetSlider.value) !== db) sheetSlider.value = String(db);
     $('#sheetTrimValue').textContent = feedUrl ? formatTrimDb(db) : '—';
+    const sheetSummary = $('#sheetTrimSummary');
+    if (sheetSummary) sheetSummary.textContent = feedUrl ? formatTrimDb(db) : '—';
     $('#sheetTrimReset').disabled = !feedUrl || db === 0;
   }
 }
@@ -967,8 +969,8 @@ function syncTrimUi() {
 // The summary carries the current value so state shows unexpanded.
 function trimDisclosureHtml(feedUrl) {
   const db = trimDbForFeed(feedUrl);
-  return `<details class="trim-disclosure" data-disclosure-key="show-volume">
-      <summary>Show volume · <span data-trim-summary-value>${esc(formatTrimDb(db))}</span></summary>
+  return `<details class="trim-disclosure" data-disclosure-key="show-settings">
+      <summary>Show settings · volume <span data-trim-summary-value>${esc(formatTrimDb(db))}</span></summary>
       <div class="trimrow">
         <label for="showTrim">Volume for this show</label>
         <input id="showTrim" type="range" min="${TRIM_MIN_DB}" max="${TRIM_MAX_DB}" step="1"

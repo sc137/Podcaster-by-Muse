@@ -208,11 +208,16 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
   width: 48px; height: 48px; border-radius: 50%; border: 0; cursor: pointer; flex: none;
   background: var(--accent); color: #fff; font-size: 1.15rem;
 }
-.playbtn.huge { width: 72px; height: 72px; font-size: 1.7rem; }
+.playbtn.huge { width: 88px; height: 88px; font-size: 2.1rem; }
+.mini .playbtn { width: 54px; height: 54px; font-size: 1.3rem; }
+/* Wide pill skip buttons: grow toward 84px where space allows, shrink
+   safely on narrow phones so the transport row never overflows. */
 .skipbtn {
-  border: 0; background: transparent; cursor: pointer; color: var(--text);
-  font-size: 1rem; font-weight: 700; padding: 10px 6px; min-width: 52px; min-height: 44px;
+  border: 1px solid var(--border); background: var(--surface); cursor: pointer; color: var(--text);
+  font-size: 1.15rem; font-weight: 700; padding: 10px 8px; border-radius: 999px;
+  flex: 1 1 84px; min-width: 64px; max-width: 104px; min-height: 56px;
 }
+.skipbtn:active { background: var(--surface-2); }
 
 /* Player sheet */
 .sheet {
@@ -227,7 +232,8 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 .seekwrap { margin: 18px 0 4px; }
 .seekwrap input[type="range"] { width: 100%; accent-color: var(--accent); height: 44px; }
 .seek-times { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.92rem; font-variant-numeric: tabular-nums; }
-.controls { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 10px 0; }
+.controls { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 12px 0; }
+.controls .iconbtn.big { flex: none; font-size: 1.7rem; }
 .player-options { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; margin-top: 14px; }
 .player-options label { display: flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--muted); font-weight: 600; }
 .player-options input[type="range"] { accent-color: var(--accent); height: 44px; }
@@ -250,14 +256,15 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 }
 .trimrow .btn.small { min-height: 44px; padding: 5px 16px; }
 .trimrow .hint { flex-basis: 100%; color: var(--muted); font-size: 0.92rem; margin: 0; }
-.trimrow.sheet-trim { text-align: left; margin-top: 14px; }
+.trimrow.sheet-trim { text-align: left; }
+.sheet-settings { text-align: left; margin-top: 14px; }
 /* Show-page trim disclosure, collapsed at the bottom of the episode list */
 .trim-disclosure {
   margin: 16px 0; padding: 0 14px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
 }
 .trim-disclosure summary {
-  display: flex; align-items: center; min-height: 44px;
+  display: flex; align-items: center; gap: 6px; min-height: 44px;
   font-weight: 600; font-size: 1rem; cursor: pointer;
 }
 .trim-disclosure .trimrow {
@@ -389,7 +396,8 @@ body.live-playing .mini-progress > span { background: var(--accent); }
   .livecard .liveplay { top: 84px; }
   .mini img { width: 52px; height: 52px; }
   .mini-info { min-height: 44px; }
-  .skipbtn { min-width: 56px; min-height: 48px; }
+  .skipbtn { min-height: 56px; }
+  .mini .playbtn { width: 56px; height: 56px; }
   .searchbar input[type="search"], .field input:not([type="checkbox"]), .field textarea { min-height: 48px; }
   .field label:has(> input[type="checkbox"]) {
     display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer;
