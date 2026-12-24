@@ -303,8 +303,8 @@ async function fetchFeedAttempt(url, { viaProxy, fetchImpl, timeoutMs }) {
     throw Object.assign(
       new Error(
         viaProxy
-          ? 'Your feed proxy could not be reached from the browser (check its URL, secret, CORS headers, or whether you are offline).'
-          : 'Feed could not be fetched from the browser (likely CORS-blocked by the feed host, or offline).',
+          ? 'Your feed proxy could not be reached from the browser (check its URL and secret, or whether you are offline).'
+          : 'Feed could not be read directly from the browser (the feed host may not allow browsers to read it, or you may be offline).',
         { cause: e },
       ),
       { kind: 'cors', viaProxy },

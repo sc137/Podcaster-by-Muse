@@ -95,7 +95,7 @@ test('fetchFeedText without a proxy rethrows the direct failure', async () => {
   const { calls, fetchImpl } = stubFetch([networkError()]);
   await assert.rejects(
     fetchFeedText(FEED, { fetchImpl }),
-    (e) => e.kind === 'cors' && /CORS-blocked/.test(e.message),
+    (e) => e.kind === 'cors' && /could not be read directly/.test(e.message),
   );
   assert.equal(calls.length, 1);
 });

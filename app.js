@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.9.4';
+const APP_VERSION = '1.9.5';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -707,7 +707,7 @@ async function loadShow(showHint, { force = false } = {}) {
         + 'or keep this feed in an app that can fetch it server-side.';
     throw Object.assign(
       new Error(
-        'This is a private (member) feed, and its host does not allow browsers to read it directly (CORS), '
+        'This is a private (member) feed, and its host does not allow browsers to read it directly, '
         + `so episodes cannot load here. ${proxyNote} `
         + `(${rssError ? rssError.message : 'Feed contained no episodes.'})`,
         { cause: rssError || undefined },
@@ -849,7 +849,7 @@ async function downloadEpisode(ep, show) {
     try {
       res = await fetch(ep.audioUrl);
     } catch (e) {
-      throw new Error('Download blocked: the audio host does not allow browser downloads (CORS). Streaming still works.', { cause: e });
+      throw new Error('Download blocked: the audio host does not allow browsers to download this file. Streaming still works.', { cause: e });
     }
     if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}.`);
     const blob = await res.blob();
@@ -1851,9 +1851,9 @@ function showView() {
       <p class="small" style="margin-bottom:0">${isPrivateFeedUrl(show.feedUrl)
         ? (proxyConfigured()
           ? 'Private feed addresses are fetched directly first and, only if that fails, through your own feed proxy. They are never sent to Podcast Robot, Podcast Index, or Apple Podcasts.'
-          : 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts. Settings → Advanced can add your own feed proxy for hosts that block browsers (CORS).')
-        : 'Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.'}</p></div>` : ''}
-    ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser (CORS), so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
+          : 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts. Settings → Advanced can add your own feed proxy for hosts that do not allow browsers to read feeds directly.')
+        : 'Some feed hosts do not allow browsers to read their feeds directly, and not every show is in the Apple Podcasts directory under this exact feed URL.'}</p></div>` : ''}
+    ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser, so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
     ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}
     ${show.feedUrl ? trimDisclosureHtml(show.feedUrl) : ''}`;
 }
@@ -2010,12 +2010,12 @@ async function loadEpisodeNotes(ep, show) {
       episodeState.ep = { ...ep, ...fromFeed, audioUrl: ep.audioUrl || fromFeed.audioUrl };
       episodeState.notes = fromFeed.notesHtml || fromFeed.description || '';
       if (rssError) {
-        episodeState.notesError = `Full show notes, chapters, transcript and people come from the RSS feed, which this browser could not read directly (CORS). This episode list came from ${data.source}, so showing its description instead.`;
+        episodeState.notesError = `Full show notes, chapters, transcript and people come from the RSS feed, which this browser could not read directly. This episode list came from ${data.source}, so showing its description instead.`;
       }
     } else {
       episodeState.notes = ep.description || '';
       episodeState.notesError = rssError
-        ? 'The RSS feed could not be read directly from this browser (CORS), so full show notes, chapters and transcript are unavailable here. Showing the description from the directory instead.'
+        ? 'The RSS feed could not be read directly from this browser, so full show notes, chapters and transcript are unavailable here. Showing the description from the directory instead.'
         : 'This episode was not found in the current feed listing. Showing the stored description.';
     }
   } catch (e) {
@@ -2358,13 +2358,13 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
       toast(privateFailures && privateFailures === targets.length
         ? (proxyConfigured()
           ? 'Could not check: private feed(s) could not be read directly or through your feed proxy, and their addresses were not sent to any directory.'
-          : 'Could not check: private feed(s) cannot be read by a browser (CORS), and their addresses were not sent to any directory. Settings → Advanced can add your own feed proxy.')
+          : 'Could not check: private feed(s) could not be read directly by the browser, and their addresses were not sent to any directory. Settings → Advanced can add your own feed proxy.')
         : targets.length === 1
           ? 'Could not check that show. Its feed could not be read from the browser.'
           : `Could not check ${targets.length} shows. No feeds could be read from the browser.`,
       7000, { error: true });
     } else if (outcome === 'partial') {
-      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.${privateFailures ? ` ${privateFailures} private feed${privateFailures === 1 ? '' : 's'} could not be read ${proxyConfigured() ? 'directly or through your feed proxy' : 'by a browser (CORS); Settings → Advanced can add your own feed proxy'} and ${privateFailures === 1 ? 'was' : 'were'} not sent to any directory.` : ''}`, 7000, { error: true });
+      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.${privateFailures ? ` ${privateFailures} private feed${privateFailures === 1 ? '' : 's'} could not be read ${proxyConfigured() ? 'directly or through your feed proxy' : 'directly by the browser; Settings → Advanced can add your own feed proxy'} and ${privateFailures === 1 ? 'was' : 'were'} not sent to any directory.` : ''}`, 7000, { error: true });
     } else {
       toast(`Checked ${targets.length} show${targets.length === 1 ? '' : 's'}. ${newText}.`, 5000);
     }
@@ -2399,7 +2399,7 @@ async function importOpmlText(text, sourceName = 'OPML file') {
   const privateCount = addedEntries.filter((e) => isPrivateFeedUrl(e.feedUrl || e.xmlUrl)).length;
   toast(`Imported ${added} subscription${added === 1 ? '' : 's'} (${skipped} skipped as duplicates). Fetching show details in the background…`
     + (privateCount
-      ? ` ${privateCount} private feed${privateCount === 1 ? '' : 's'} detected: private addresses are never sent to directories. ${proxyConfigured() ? 'If a host blocks browser access (CORS), your feed proxy will be tried after the direct fetch.' : 'Hosts that block browser access (CORS) will not load episodes here unless you add your own feed proxy in Settings → Advanced.'}`
+      ? ` ${privateCount} private feed${privateCount === 1 ? '' : 's'} detected: private addresses are never sent to directories. ${proxyConfigured() ? 'If a host does not allow browsers to read its feed directly, your feed proxy will be tried after the direct fetch.' : 'Hosts that do not allow browsers to read feeds directly will not load episodes here unless you add your own feed proxy in Settings → Advanced.'}`
       : ''), privateCount ? 9000 : 6000);
   queueEnrichment(addedEntries);
   refreshLatest().catch(() => {});
@@ -2730,9 +2730,11 @@ function settingsView() {
       </div>
       <hr>
       <p class="muted small"><strong>Optional: your own feed proxy.</strong>
-        Some feed hosts — especially private/member feeds — block
-        browsers from reading RSS directly (CORS). If you run your own
-        proxy (for example a free Cloudflare Worker; a secure sample is
+        Some feed hosts — especially private/member feeds — don't
+        allow browsers to read their feeds directly (a browser
+        restriction called CORS). Your own proxy fetches those feeds
+        for you. If you run one (for example a free Cloudflare
+        Worker; a secure sample is
         in <a href="https://github.com/sc137/Podcaster-by-Muse/blob/main/examples/cloudflare-worker.js" target="_blank" rel="noopener noreferrer">examples/cloudflare-worker.js</a>),
         paste its URL template here with <code>{url}</code> where the
         feed address belongs, for example
