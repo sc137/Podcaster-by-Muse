@@ -27,9 +27,13 @@ regular app (see [Quick start](#quick-start)).
 
 ## Screenshots
 
-| First-run setup | Discover | Library | Player |
-| --- | --- | --- | --- |
-| ![First-run setup](docs/screenshots/onboarding.png) | ![Discover](docs/screenshots/discover.png) | ![Library](docs/screenshots/library.png) | ![Player](docs/screenshots/player.png) |
+| Live now | Discover | Library |
+| --- | --- | --- |
+| ![Live now](docs/screenshots/live.png) | ![Discover](docs/screenshots/discover.png) | ![Library](docs/screenshots/library.png) |
+
+| First-run setup | Player |
+| --- | --- |
+| ![First-run setup](docs/screenshots/onboarding.png) | ![Player](docs/screenshots/player.png) |
 
 ## Features
 
@@ -40,7 +44,9 @@ regular app (see [Quick start](#quick-start)).
   that are on the air right now (Podcasting 2.0 live items, via Podcast
   Robot); tap a show to open its page, or the play button to listen in
   the regular player. Duplicate entries and automated test streams are
-  filtered out. Subscribed shows that are
+  filtered out, and the row refreshes itself every few minutes without
+  losing your place while you swipe through it (there is also a manual
+  Refresh button). Subscribed shows that are
   live get a LIVE badge in your Library and a listen-live button on
   their show page. Both MP3 streams and HLS streams play (HLS uses your
   browser's built-in support on Safari/iOS, and a bundled copy of
@@ -61,7 +67,9 @@ regular app (see [Quick start](#quick-start)).
   out quiet and loud shows; it is remembered per show and included in
   JSON backups. Boost works by reserving a little headroom, so untrimmed
   shows play slightly below full volume — turn the device volume up to
-  compensate.
+  compensate. Note: iPhone Safari ignores web-page volume control, so
+  the trim has no effect there; it works on Android, desktop, and
+  car/headset playback from those.
 - **Episode pages** — show notes read directly from the show's RSS feed,
   with timestamps as tappable links that jump the player to that moment.
   Chapters, transcripts, soundbites, and people appear when the feed
