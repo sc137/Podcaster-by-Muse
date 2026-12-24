@@ -159,6 +159,30 @@ of your subscriptions.
   your Podcast Index key are not included) — handy for moving between
   devices, since there is no account sync.
 
+## Private (member) feeds
+
+Paid/member feeds — Club TWiT via Memberful, Patreon, Supercast, and
+similar — put a secret token in the feed address itself. Podcaster
+detects these (known private-feed hosts, credential-like query
+parameters, or a username/password in the URL) and treats the address
+as a credential:
+
+- **It is never sent to Podcast Robot, Podcast Index, or Apple
+  Podcasts** — not for episode lists, metadata, search ranking hints,
+  or background checks. Whoever holds that address can read your paid
+  feed, so it only ever goes directly to the feed host itself, and
+  otherwise stays in your subscriptions, OPML export, and JSON backup
+  on your device.
+- The trade-off: if the private feed's host does not allow browsers to
+  read it directly (CORS — Memberful, for example, does not), episodes
+  cannot load in Podcaster, and there is no directory fallback to
+  rescue them, by design. The app says so plainly instead of leaking
+  the address to find out. Use the show's public feed here, keep the
+  private feed in an app that fetches server-side, or wait for a
+  possible future extension/proxy option.
+- Importing an OPML file or adding a feed by URL warns you when
+  private feeds are detected.
+
 ## Privacy
 
 - No account, no server, no analytics, no tracking.
@@ -167,9 +191,10 @@ of your subscriptions.
   browser's IndexedDB.
 - The only network requests are the ones needed to work: Podcast Robot
   for search, trending, and live shows (with your topics and followed
-  shows sent as ranking hints; it stores nothing), each show's own RSS
-  feed and audio host for episodes and playback, and Podcast Index or
-  the Apple Podcasts directory as fallbacks.
+  shows sent as ranking hints — private feed addresses are never
+  included; it stores nothing), each show's own RSS feed and audio
+  host for episodes and playback, and Podcast Index or the Apple
+  Podcasts directory as fallbacks for public feeds only.
 - Your Podcast Index key and secret never leave the device except in
   requests to Podcast Index itself.
 

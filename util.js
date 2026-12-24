@@ -175,3 +175,63 @@ export function refreshOutcome(total, failures) {
   if (t <= 0 || f >= t) return 'error';
   return f > 0 ? 'partial' : 'success';
 }
+
+/**
+ * True when a feed URL looks like a private/member feed whose URL
+ * itself is a credential (token in the query, userinfo, or a known
+ * private-feed host). Such URLs must NEVER be sent to third-party
+ * directories (Podcast Robot, Podcast Index, Apple): whoever holds
+ * the URL can read the paid feed. The app therefore only ever
+ * fetches a private feed directly from its own host.
+ *
+ * Heuristic, deliberately conservative on the privacy side:
+ * - URL userinfo (https://user:pass@host/feed) is always private.
+ * - Known private-feed hosts: Memberful, Supercast, Supporting
+ *   Cast, Glow; Patreon/Substack only on their RSS/private paths
+ *   (their public pages/feeds are not flagged by host alone).
+ * - A "private" path segment.
+ * - Query parameter names suggesting a credential: token, auth,
+ *   key, secret, password, member, private, signature, session,
+ *   credential, etc., including compound names (feed_token,
+ *   access-token, x-amz-signature). Tracking/format params
+ *   (utm_*, format, ...) do not flag.
+ * A false positive only costs directory fallbacks for that show;
+ * a false negative leaks a paid-feed credential, so ties go to
+ * "private". Invalid/empty URLs are not private (nothing to leak).
+ */
+const PRIVATE_FEED_HOSTS = [
+  'memberfulcontent.com',
+  'supercast.com',
+  'supportingcast.fm',
+  'glow.fm',
+];
+const PRIVATE_PARAM_WORDS = new Set([
+  'token', 'auth', 'key', 'secret', 'password', 'passwd', 'pwd',
+  'member', 'private', 'signature', 'sig', 'session', 'credential',
+  'credentials', 'access', 'apikey', 'authtoken', 'accesstoken',
+  'feedtoken',
+]);
+
+export function isPrivateFeedUrl(feedUrl) {
+  let url;
+  try {
+    url = new URL(String(feedUrl || ''));
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return true;
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+  if (PRIVATE_FEED_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return true;
+  if ((host === 'patreon.com' || host.endsWith('.patreon.com')) && path.includes('/rss')) return true;
+  if ((host === 'substack.com' || host.endsWith('.substack.com')) && path.includes('private')) return true;
+  if (path.split('/').includes('private')) return true;
+  for (const [name, value] of url.searchParams) {
+    if (!value) continue;
+    const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const joined = words.join('');
+    if (PRIVATE_PARAM_WORDS.has(joined)) return true;
+    if (words.some((w) => PRIVATE_PARAM_WORDS.has(w))) return true;
+  }
+  return false;
+}

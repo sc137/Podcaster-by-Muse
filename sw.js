@@ -14,7 +14,7 @@
 // latest-episode state into IndexedDB ('kv' store). Background check results
 // are written to kv/inbox for the app to pick up on next open.
 
-const CACHE = 'podcast-player-shell-v25';
+const CACHE = 'podcast-player-shell-v26';
 const SHELL = [
   './',
   'index.html',
@@ -191,8 +191,32 @@ function episodeKeyOf(ep) {
 // it cannot import app.js/apple.js logic beyond this small mapping.
 // Shows without a resolved itunesId are covered by the app-side check on
 // open, which resolves the id and then uses the same lookup.
+// Private/member feeds (credential in the URL) must never be
+// substituted with a public directory listing, and their address
+// must never leave the device except to the feed host itself
+// (the direct fetch in checkForNewEpisodes). Compact copy of
+// isPrivateFeedUrl in util.js — keep the two in sync.
+function isPrivateFeedUrl(feedUrl) {
+  let url;
+  try { url = new URL(String(feedUrl || '')); } catch { return false; }
+  if (url.username || url.password) return true;
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+  const hosts = ['memberfulcontent.com', 'supercast.com', 'supportingcast.fm', 'glow.fm'];
+  if (hosts.some((h) => host === h || host.endsWith(`.${h}`))) return true;
+  if (path.split('/').includes('private')) return true;
+  const words = new Set(['token', 'auth', 'key', 'secret', 'password', 'passwd', 'pwd',
+    'member', 'private', 'signature', 'sig', 'session', 'credential', 'credentials', 'access']);
+  for (const [name, value] of url.searchParams) {
+    if (!value) continue;
+    const parts = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (words.has(parts.join('')) || parts.some((w) => words.has(w))) return true;
+  }
+  return false;
+}
+
 async function appleLatestEpisode(sub) {
-  if (!sub.itunesId) return null;
+  if (!sub.itunesId || isPrivateFeedUrl(sub.feedUrl)) return null;
   const res = await fetch(
     `https://itunes.apple.com/lookup?id=${sub.itunesId}&entity=podcastEpisode&limit=2`,
   );

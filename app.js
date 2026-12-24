@@ -32,13 +32,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, isPrivateFeedUrl } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -218,7 +218,11 @@ function prefs() {
     // Feed IDs must be strings: Robot returns an empty response for
     // every tool when follows contains numbers (verified 2026-12-24 —
     // this silently killed Live now, which has no fallback source).
-    follows: subscriptions.map((s) => s.feedId || s.feedUrl).filter(Boolean).map(String),
+    // Private/member feed URLs are credentials: never send them to
+    // Robot as ranking hints. Public feed URLs and feed IDs are fine.
+    follows: subscriptions
+      .map((s) => s.feedId || (isPrivateFeedUrl(s.feedUrl) ? null : s.feedUrl))
+      .filter(Boolean).map(String),
   };
 }
 
@@ -326,6 +330,10 @@ function persistItunesId(feedUrl, itunesId, appleShow = null) {
  * slash normalized). No confident match -> null, never a guess.
  */
 async function resolveItunesId(show) {
+  // Private feeds are never matched against directories: the lookup
+  // would need the credential-bearing URL, and public episodes are
+  // not a substitute for the member feed anyway.
+  if (isPrivateFeedUrl(show?.feedUrl)) return null;
   if (show?.itunesId) return show.itunesId;
   const feedUrl = show?.feedUrl;
   if (!feedUrl) return null;
@@ -625,6 +633,9 @@ const robotEnrichAttempted = new Set();
  *      instantly once an Origin rejection is seen for this session)
  *   3. Podcast Index API episodes (only when the user configured a key)
  *   4. Apple Podcasts lookup (CORS-enabled; no RSS-only extras)
+ * Private/member feeds (isPrivateFeedUrl) skip every directory
+ * fallback: their URL is a credential and is only ever fetched
+ * directly from the feed host.
  * Search/trending/live remain Robot-first; only episode lists are
  * RSS-first, because directories lag the feed (observed 2026-12-24:
  * Robot's latest episode was 4 days behind the feed).
@@ -637,6 +648,10 @@ const robotEnrichAttempted = new Set();
 async function loadShow(showHint, { force = false } = {}) {
   const feedUrl = showHint.feedUrl;
   if (!force && episodeCache.has(feedUrl)) return episodeCache.get(feedUrl);
+  // Private/member feed: the URL is a credential. Only the feed host
+  // itself may ever see it — no Robot/PI/Apple fallback, no directory
+  // enrichment, even if that means no episodes when CORS blocks us.
+  const privateFeed = isPrivateFeedUrl(feedUrl);
   const errors = [];
 
   // 1. Direct RSS.
@@ -653,7 +668,7 @@ async function loadShow(showHint, { force = false } = {}) {
       // Fill directory-only gaps (feedId, funding, itunesId, ...) from
       // Robot in the background — never delay the episode list for
       // metadata. Updates the cached result in place when it lands.
-      if (showHasGaps(merged) && !robot.blocked && !robotEnrichAttempted.has(feedUrl)) {
+      if (!privateFeed && showHasGaps(merged) && !robot.blocked && !robotEnrichAttempted.has(feedUrl)) {
         robotEnrichAttempted.add(feedUrl);
         robot.podcast(merged.feedId || merged.podcastGuid || feedUrl)
           .then((robotShow) => {
@@ -676,6 +691,21 @@ async function loadShow(showHint, { force = false } = {}) {
   } catch (e) {
     rssError = e;
     errors.push(`RSS: ${e.message}`);
+  }
+
+  if (privateFeed) {
+    throw Object.assign(
+      new Error(
+        'This is a private (member) feed, and its host does not allow browsers to read it directly (CORS), '
+        + 'so episodes cannot load here. For your privacy, the private feed address was not sent to '
+        + 'Podcast Robot, Podcast Index, or Apple Podcasts — whoever holds that address can read the paid feed. '
+        + 'Options: subscribe to the public version of this show instead, keep this feed in an app that can '
+        + 'fetch it server-side, or wait for a future browser-extension/proxy option. '
+        + `(${rssError ? rssError.message : 'Feed contained no episodes.'})`,
+        { cause: rssError || undefined },
+      ),
+      { kind: 'private-feed', rssError },
+    );
   }
 
   // 2. Podcast Robot (keyless). Covers CORS-blocked feeds; its episode
@@ -1809,7 +1839,9 @@ function showView() {
       <span style="float:right">${refreshButtonHtml('show', 'refresh-show', { feedUrl: show.feedUrl })}</span></h2>
     ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
     ${error ? `<div class="notice warn"><h3>Episodes unavailable</h3><p style="margin:0">${esc(error)}</p>
-      <p class="small" style="margin-bottom:0">Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.</p></div>` : ''}
+      <p class="small" style="margin-bottom:0">${isPrivateFeedUrl(show.feedUrl)
+        ? 'Private feed addresses stay on this device: they are only ever fetched directly from the feed host, never sent to Podcast Robot, Podcast Index, or Apple Podcasts.'
+        : 'Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.'}</p></div>` : ''}
     ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser (CORS), so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
     ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}
     ${show.feedUrl ? trimDisclosureHtml(show.feedUrl) : ''}`;
@@ -2190,15 +2222,20 @@ async function runEnrichment() {
     // the episode fallback work when RSS is CORS-blocked, so resolve and
     // persist it for OPML-imported / add-by-URL shows too.
     if (sub.image && sub.author && sub.description && sub.itunesId) continue;
+    // Private feeds: enrich only from the feed itself, never send the
+    // credential-bearing URL to Robot/PI/Apple.
+    const privateFeed = isPrivateFeedUrl(feedUrl);
     try {
       let enriched = null;
       if (!(sub.image && sub.author && sub.description)) {
         // Podcast Robot first (keyless), then the user's own Podcast
         // Index key, then the RSS feed itself.
-        try {
-          enriched = await robot.podcast(feedUrl);
-        } catch { /* fall through to Podcast Index / RSS / Apple */ }
-        if (!enriched?.image && piConfigured()) {
+        if (!privateFeed) {
+          try {
+            enriched = await robot.podcast(feedUrl);
+          } catch { /* fall through to Podcast Index / RSS / Apple */ }
+        }
+        if (!privateFeed && !enriched?.image && piConfigured()) {
           try {
             const piShow = await piClient().podcastByFeedUrl(feedUrl);
             if (piShow) enriched = { ...(enriched || {}), ...Object.fromEntries(Object.entries(piShow).filter(([, v]) => v)) };
@@ -2211,7 +2248,7 @@ async function runEnrichment() {
           } catch { /* RSS blocked */ }
         }
       }
-      if (!sub.itunesId && !enriched?.itunesId) {
+      if (!privateFeed && !sub.itunesId && !enriched?.itunesId) {
         // Exact feedUrl match only (see resolveItunesId); also fills
         // author/image/description/link gaps from the Apple record.
         const itunesId = await resolveItunesId({
@@ -2265,6 +2302,7 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
   });
   let newCount = 0;
   let failures = 0;
+  let privateFailures = 0;
   let unexpected = null;
   try {
     // Small concurrency pool for RSS; Podcast Robot calls are throttled inside.
@@ -2282,8 +2320,9 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
               latestByFeed[sub.feedUrl] = snapshotEpisode(latest);
             }
           }
-        } catch {
+        } catch (e) {
           failures += 1;
+          if (e?.kind === 'private-feed') privateFailures += 1;
         }
       }
     };
@@ -2301,12 +2340,14 @@ async function refreshLatest({ manual = false, onlyFeed = null } = {}) {
   const newText = `${newCount} new episode${newCount === 1 ? '' : 's'}`;
   if (manual) {
     if (outcome === 'error') {
-      toast(targets.length === 1
-        ? 'Could not check that show. Its feed could not be read from the browser.'
-        : `Could not check ${targets.length} shows. No feeds could be read from the browser.`,
-      6000, { error: true });
+      toast(privateFailures && privateFailures === targets.length
+        ? 'Could not check: private feed(s) cannot be read by a browser (CORS), and their addresses were not sent to any directory.'
+        : targets.length === 1
+          ? 'Could not check that show. Its feed could not be read from the browser.'
+          : `Could not check ${targets.length} shows. No feeds could be read from the browser.`,
+      7000, { error: true });
     } else if (outcome === 'partial') {
-      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.`, 6000, { error: true });
+      toast(`Checked ${targets.length} shows. ${newText}; ${failures} feed${failures === 1 ? '' : 's'} could not be read from the browser.${privateFailures ? ` ${privateFailures} private feed${privateFailures === 1 ? '' : 's'} cannot be read by a browser (CORS) and ${privateFailures === 1 ? 'was' : 'were'} not sent to any directory.` : ''}`, 7000, { error: true });
     } else {
       toast(`Checked ${targets.length} show${targets.length === 1 ? '' : 's'}. ${newText}.`, 5000);
     }
@@ -2338,7 +2379,11 @@ async function importOpmlText(text, sourceName = 'OPML file') {
   const { merged, added, skipped, addedEntries } = mergeSubscriptions(subscriptions, entries);
   subscriptions = merged;
   saveSubs();
-  toast(`Imported ${added} subscription${added === 1 ? '' : 's'} (${skipped} skipped as duplicates). Fetching show details in the background…`, 6000);
+  const privateCount = addedEntries.filter((e) => isPrivateFeedUrl(e.feedUrl || e.xmlUrl)).length;
+  toast(`Imported ${added} subscription${added === 1 ? '' : 's'} (${skipped} skipped as duplicates). Fetching show details in the background…`
+    + (privateCount
+      ? ` ${privateCount} private feed${privateCount === 1 ? '' : 's'} detected: private addresses stay on this device and are never sent to directories, but hosts that block browser access (CORS) will not load episodes here.`
+      : ''), privateCount ? 9000 : 6000);
   queueEnrichment(addedEntries);
   refreshLatest().catch(() => {});
   navigate({ name: 'library' }, { replace: true });
@@ -3123,7 +3168,9 @@ document.addEventListener('submit', async (e) => {
     if (!feedUrl) return;
     const hint = { feedUrl, title: feedUrl };
     registerShows([hint]);
-    toast('Fetching feed…');
+    toast(isPrivateFeedUrl(feedUrl)
+      ? 'Private feed detected: its address stays on this device and will not be sent to any directory. Fetching it directly…'
+      : 'Fetching feed…', isPrivateFeedUrl(feedUrl) ? 7000 : undefined);
     try {
       const data = await loadShow(hint, { force: true });
       registerShows([data.show]);
