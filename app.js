@@ -38,7 +38,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.7.2';
+const APP_VERSION = '1.7.3';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -2561,7 +2561,7 @@ function onboardingView() {
         <button class="btn primary big" data-action="onboard-finish">Start discovering</button>
       </div>
       <p class="hint">Optional, for later: Settings has an Advanced
-      disclosure below Topics for your own free Podcast Index API key.
+      disclosure below Your Data for your own free Podcast Index API key.
       It is only a backup if Podcast Robot is ever unavailable — most
       people never need it.</p>
       <div class="actions onboard-actions">
@@ -2602,32 +2602,6 @@ function settingsView() {
       <div class="actions"><button class="btn" data-action="save-topics">Save topics</button></div>
     </div>
 
-    <details class="trim-disclosure settings-disclosure" data-disclosure-key="podcast-index-key">
-      <summary>Advanced · Podcast Index API key · <span class="muted">${piConfigured() ? 'configured' : 'not set'}</span></summary>
-      <p class="muted small"><strong>Optional: your own Podcast Index API key.</strong>
-        Search, trending, and episode lists already work with no key, via
-        Podcast Robot. A personal key is only a backup: if Podcast Robot is
-        unavailable, the app falls back to your key, then to the Apple
-        Podcasts directory. Free key and secret from
-        <a href="https://api.podcastindex.org/" target="_blank" rel="noopener noreferrer">api.podcastindex.org</a>
-        (create an account; the key and secret are two different values).
-        They are stored only on this device (local storage), are sent only
-        to Podcast Index, and are excluded from JSON backups.
-        Status: ${piConfigured() ? 'configured' : 'not configured (not needed)'}.</p>
-      <div class="field">
-        <label for="piApiKeyInput">Podcast Index API key</label>
-        <input type="password" id="piApiKeyInput" autocomplete="off" value="${esc(settings.piApiKey || '')}">
-      </div>
-      <div class="field">
-        <label for="piApiSecretInput">Podcast Index API secret</label>
-        <input type="password" id="piApiSecretInput" autocomplete="off" value="${esc(settings.piApiSecret || '')}">
-      </div>
-      <div class="actions">
-        <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
-        <button class="btn" data-action="clear-pi">Clear</button>
-      </div>
-    </details>
-
     <h2>Playback</h2>
     <div class="field">
       <label>Skip back / forward (seconds)</label>
@@ -2659,13 +2633,39 @@ function settingsView() {
          ${installStepsHtml()}
          <p class="hint">Installed, the app launches offline and keeps downloads on the device.</p>`}
 
-    <h2>Your data</h2>
+    <h2>Your Data</h2>
     <p class="muted">Subscriptions, progress, queue and settings live in this browser's local storage. Downloaded episodes live in IndexedDB on this device. Nothing is sent anywhere except the requests needed to search directories and fetch feeds/audio. No accounts, no analytics, no tracking.</p>
     <div class="actions">
       <button class="btn" data-action="export-backup">Export JSON backup</button>
       <button class="btn" data-action="import-backup">Import JSON backup</button>
       <button class="btn danger" data-action="clear-data">Erase all local data</button>
     </div>
+
+    <details class="trim-disclosure settings-disclosure" data-disclosure-key="podcast-index-key">
+      <summary>Advanced · Podcast Index API key · <span class="muted">${piConfigured() ? 'configured' : 'not set'}</span></summary>
+      <p class="muted small"><strong>Optional: your own Podcast Index API key.</strong>
+        Search, trending, and episode lists already work with no key, via
+        Podcast Robot. A personal key is only a backup: if Podcast Robot is
+        unavailable, the app falls back to your key, then to the Apple
+        Podcasts directory. Free key and secret from
+        <a href="https://api.podcastindex.org/" target="_blank" rel="noopener noreferrer">api.podcastindex.org</a>
+        (create an account; the key and secret are two different values).
+        They are stored only on this device (local storage), are sent only
+        to Podcast Index, and are excluded from JSON backups.
+        Status: ${piConfigured() ? 'configured' : 'not configured (not needed)'}.</p>
+      <div class="field">
+        <label for="piApiKeyInput">Podcast Index API key</label>
+        <input type="password" id="piApiKeyInput" autocomplete="off" value="${esc(settings.piApiKey || '')}">
+      </div>
+      <div class="field">
+        <label for="piApiSecretInput">Podcast Index API secret</label>
+        <input type="password" id="piApiSecretInput" autocomplete="off" value="${esc(settings.piApiSecret || '')}">
+      </div>
+      <div class="actions">
+        <button class="btn primary" data-action="save-pi">Save Podcast Index key</button>
+        <button class="btn" data-action="clear-pi">Clear</button>
+      </div>
+    </details>
 
     <h2>About</h2>
     <p class="muted">Made by <a href="https://cantus.us/projects" target="_blank" rel="noopener noreferrer">Sable Cantus</a></p>

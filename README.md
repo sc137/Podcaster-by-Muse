@@ -127,7 +127,7 @@ the episode list instead.
 If Podcast Robot is ever unavailable, the player falls back in order:
 
 1. **Your own Podcast Index API key (optional).** In Settings, the
-   Advanced disclosure below Topics has a place for a free key and secret from
+   Advanced disclosure below Your Data has a place for a free key and secret from
    <https://api.podcastindex.org/> (create an account; the key and
    secret are two different values). It is only a backup — most people
    never need it. Your key and secret are stored only on your device,
