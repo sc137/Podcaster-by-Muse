@@ -242,6 +242,19 @@ select { font: inherit; padding: 8px; border-radius: 10px; border: 1px solid var
 .trimrow .btn.small { min-height: 44px; padding: 5px 16px; }
 .trimrow .hint { flex-basis: 100%; color: var(--muted); font-size: 0.85rem; margin: 0; }
 .trimrow.sheet-trim { text-align: left; margin-top: 14px; }
+/* Show-page trim disclosure, collapsed at the bottom of the episode list */
+.trim-disclosure {
+  margin: 16px 0; padding: 0 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.trim-disclosure summary {
+  display: flex; align-items: center; min-height: 44px;
+  font-weight: 600; font-size: 0.95rem; cursor: pointer;
+}
+.trim-disclosure .trimrow {
+  margin: 0 0 12px; padding: 0;
+  background: transparent; border: 0; border-radius: 0;
+}
 .queue { text-align: left; margin-top: 24px; }
 .queue h3 { margin: 0 0 6px; }
 

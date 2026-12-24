@@ -36,7 +36,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.6.3';
+const APP_VERSION = '1.6.4';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -743,6 +743,8 @@ function syncTrimUi() {
     if (label) label.textContent = formatTrimDb(db);
     const reset = slider.closest('.trimrow')?.querySelector('[data-action="reset-trim"]');
     if (reset) reset.disabled = db === 0;
+    const summaryValue = slider.closest('.trim-disclosure')?.querySelector('[data-trim-summary-value]');
+    if (summaryValue) summaryValue.textContent = formatTrimDb(db);
   });
   const sheetSlider = $('#sheetTrim');
   if (sheetSlider && current) {
@@ -755,20 +757,26 @@ function syncTrimUi() {
   }
 }
 
-function trimRowHtml(feedUrl) {
+// Show-page trim lives in a collapsed disclosure at the bottom of the
+// episode list: useful, but not the first thing on a show's homepage.
+// The summary carries the current value so state shows unexpanded.
+function trimDisclosureHtml(feedUrl) {
   const db = trimDbForFeed(feedUrl);
-  return `<div class="trimrow">
-      <label for="showTrim">Volume for this show</label>
-      <input id="showTrim" type="range" min="${TRIM_MIN_DB}" max="${TRIM_MAX_DB}" step="1"
-        value="${db}" data-trim-slider data-feed="${esc(feedUrl)}"
-        aria-label="Volume trim for this show, in decibels">
-      <span class="trimvalue" data-trim-value>${esc(formatTrimDb(db))}</span>
-      <button class="btn small" data-action="reset-trim" data-feed="${esc(feedUrl)}"
-        ${db === 0 ? 'disabled' : ''}>Reset</button>
-      <p class="hint">Per-show volume trim, −6 to +6 dB. To make room for
-        boost, overall level is lowered a little: 0 dB plays below full
-        volume and +6 dB reaches it. Turn the device volume up to compensate.</p>
-    </div>`;
+  return `<details class="trim-disclosure" data-disclosure-key="show-volume">
+      <summary>Show volume · <span data-trim-summary-value>${esc(formatTrimDb(db))}</span></summary>
+      <div class="trimrow">
+        <label for="showTrim">Volume for this show</label>
+        <input id="showTrim" type="range" min="${TRIM_MIN_DB}" max="${TRIM_MAX_DB}" step="1"
+          value="${db}" data-trim-slider data-feed="${esc(feedUrl)}"
+          aria-label="Volume trim for this show, in decibels">
+        <span class="trimvalue" data-trim-value>${esc(formatTrimDb(db))}</span>
+        <button class="btn small" data-action="reset-trim" data-feed="${esc(feedUrl)}"
+          ${db === 0 ? 'disabled' : ''}>Reset</button>
+        <p class="hint">Per-show volume trim, −6 to +6 dB. To make room for
+          boost, overall level is lowered a little: 0 dB plays below full
+          volume and +6 dB reaches it. Turn the device volume up to compensate.</p>
+      </div>
+    </details>`;
 }
 
 // Live streams: audio/mpeg plays directly. HLS (application/x-mpegURL,
@@ -1600,14 +1608,14 @@ function showView() {
       </div>
     </div>
     ${liveBannerHtml(show)}
-    ${show.feedUrl ? trimRowHtml(show.feedUrl) : ''}
     ${show.description ? `<p>${esc(show.description)}</p>` : ''}
     <h2>Episodes${data ? ` <span class="muted small">via ${esc(data.source)}</span>` : ''}</h2>
     ${loading ? '<p class="spinner">Loading episodes…</p>' : ''}
     ${error ? `<div class="notice warn"><h3>Episodes unavailable</h3><p style="margin:0">${esc(error)}</p>
       <p class="small" style="margin-bottom:0">Some feed hosts block browser access (CORS), and not every show is in the Apple Podcasts directory under this exact feed URL.</p></div>` : ''}
     ${data?.rssError && episodes.length ? `<div class="notice"><p style="margin:0">This show's RSS feed could not be read directly from the browser (CORS), so episodes come from ${esc(data.source)}. Full show notes, chapters, transcripts, people and soundbites need direct feed access and are unavailable for this show here.</p></div>` : ''}
-    ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}`;
+    ${episodes.map((ep) => episodeRow(ep, data.show)).join('')}
+    ${show.feedUrl ? trimDisclosureHtml(show.feedUrl) : ''}`;
 }
 
 async function openShow(feedUrl) {
@@ -2419,6 +2427,14 @@ function render() {
     if (el.scrollLeft) hscrollLeft.set(el.dataset.scrollKey, el.scrollLeft);
   });
 
+  // Preserve expanded disclosures (e.g. show-page volume) across
+  // re-renders, keyed by data-disclosure-key, so a background refresh
+  // does not collapse a control the user is adjusting.
+  const openDisclosures = new Set();
+  viewEl.querySelectorAll('details[data-disclosure-key][open]').forEach((el) => {
+    openDisclosures.add(el.dataset.disclosureKey);
+  });
+
   // Preserve in-progress typing in search/settings across re-renders.
   const activeId = document.activeElement?.id;
   const activeValue = activeId ? document.activeElement.value : null;
@@ -2438,6 +2454,12 @@ function render() {
     viewEl.querySelectorAll('.hscroll[data-scroll-key]').forEach((el) => {
       const left = hscrollLeft.get(el.dataset.scrollKey);
       if (left) el.scrollLeft = left;
+    });
+  }
+
+  if (openDisclosures.size) {
+    viewEl.querySelectorAll('details[data-disclosure-key]').forEach((el) => {
+      if (openDisclosures.has(el.dataset.disclosureKey)) el.open = true;
     });
   }
 
