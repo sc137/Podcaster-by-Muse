@@ -35,13 +35,13 @@ import {
   DEFAULT_ONBOARDING_TOPICS, PRESET_TOPICS, shouldShowOnboarding,
   detectPlatform, installInstructions, normalizeTopics, parseTopicInput,
 } from './onboarding.js';
-import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
+import { escapeHtml as esc, formatTime, formatDuration, formatBytes, formatDate, splitTimecodes, episodeKey, clamp, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, TRIM_MIN_DB, TRIM_MAX_DB, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest, isPrivateFeedUrl, validateProxyTemplate, isProxyConfigured, fetchFeedText } from './util.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.10.1';
+const APP_VERSION = '1.11.0';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -50,6 +50,16 @@ const FEATURED_SHOW = {
 const DEFAULT_TOPICS = DEFAULT_ONBOARDING_TOPICS;
 
 // ---------------------------------------------------------------- storage
+// Disposable Apple directory caches are the first thing sacrificed if
+// localStorage fills up; the callback is registered once those caches
+// exist (below). User data itself is never pruned to make room.
+let pruneDisposableCaches = null;
+let storageQuotaWarned = false;
+function warnStorageQuota() {
+  if (storageQuotaWarned) return;
+  storageQuotaWarned = true;
+  toast('Browser storage is full or unavailable, so the latest change may not be saved. Export a JSON backup from Settings → Your Data.', 9000, { error: true });
+}
 const LS = {
   get(key, fallback) {
     try {
@@ -58,7 +68,29 @@ const LS = {
     } catch { return fallback; }
   },
   set(key, value) {
-    try { localStorage.setItem(`prp.${key}`, JSON.stringify(value)); } catch { /* quota: keep running */ }
+    const serialized = JSON.stringify(value);
+    try {
+      localStorage.setItem(`prp.${key}`, serialized);
+      return true;
+    } catch {
+      // Prune lookup/resolve caches first, then retry this write once.
+      // If the failing write is itself a cache, the pruned in-memory
+      // cache is what gets retried by the caller on its next write;
+      // do not resurrect the oversized value here.
+      let pruned = false;
+      try { pruned = Boolean(pruneDisposableCaches?.()); } catch { /* keep running */ }
+      if (pruned && key !== 'appleLookupCache' && key !== 'appleResolveCache') {
+        try {
+          localStorage.setItem(`prp.${key}`, serialized);
+          return true;
+        } catch { /* still full: warn below */ }
+      }
+      warnStorageQuota();
+      return false;
+    }
+  },
+  remove(key) {
+    try { localStorage.removeItem(`prp.${key}`); } catch { /* unavailable */ }
   },
 };
 
@@ -86,6 +118,7 @@ let played = new Set(LS.get('played', []));  // episodeKeys
 let queue = LS.get('queue', []);             // [{ep, show}]
 let latestByFeed = LS.get('latest', {});     // feedUrl -> episode snapshot
 let ackedLatest = LS.get('ackedLatest', {}); // feedUrl -> episodeKey last seen in Library
+let dismissedLatest = normalizeDismissedLatest(LS.get('dismissedLatest', {})); // episodeKey -> dismissed-at ISO
 let lastCheckAt = LS.get('lastCheckAt', null);
 let volumeTrims = LS.get('volumeTrims', {}); // normalized feedUrl -> trim dB (-6..+6)
 
@@ -95,16 +128,130 @@ const saveProgress = () => LS.set('progress', progress);
 const savePlayed = () => LS.set('played', [...played]);
 const saveQueue = () => LS.set('queue', queue);
 const saveLatest = () => { LS.set('latest', latestByFeed); mirrorToIdb(); };
+const saveDismissedLatest = () => LS.set('dismissedLatest', dismissedLatest);
 const saveVolumeTrims = () => LS.set('volumeTrims', volumeTrims);
 
-function toast(msg, ms = 3600, { error = false } = {}) {
+function toast(msg, ms = 3600, { error = false, actionLabel = '', onAction = null } = {}) {
   const el = $('#toast');
-  el.textContent = msg;
+  el.replaceChildren(document.createTextNode(msg));
+  if (actionLabel && typeof onAction === 'function') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'toast-action';
+    button.textContent = actionLabel;
+    button.addEventListener('click', () => {
+      clearTimeout(toast._t);
+      el.classList.add('hidden');
+      onAction();
+    }, { once: true });
+    el.appendChild(button);
+  }
   el.classList.toggle('error', error);
   el.setAttribute('role', error ? 'alert' : 'status');
   el.classList.remove('hidden');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.add('hidden'), ms);
+}
+
+// Persistent storage is a request, not a guarantee: browsers may deny
+// it, and clearing site data / deleting an installed app can still
+// remove local data. Ask silently at moments that show real use
+// (first subscription, install acceptance, installed launch), at most
+// once per such milestone, and record the outcome for Settings.
+let storagePersistRecord = LS.get('storagePersist', null);
+let storagePersistRequest = null;
+const storagePersistReasonsTried = new Set();
+let storageStatus = {
+  usage: null,
+  quota: null,
+  persisted: storagePersistRecord?.status === 'granted' ? true
+    : storagePersistRecord?.status === 'denied' ? false : null,
+  downloadsCount: null,
+  downloadsBytes: null,
+  checkedAt: 0,
+  loading: false,
+};
+
+function recordStoragePersist(status, reason) {
+  storagePersistRecord = { status, reason, at: new Date().toISOString() };
+  storageStatus.persisted = status === 'granted' ? true : status === 'denied' ? false : null;
+  LS.set('storagePersist', storagePersistRecord);
+}
+
+async function refreshStorageStatus({ force = false } = {}) {
+  if (storageStatus.loading) return storageStatus;
+  if (!force && storageStatus.checkedAt && Date.now() - storageStatus.checkedAt < 30 * 1000) {
+    return storageStatus;
+  }
+  storageStatus.loading = true;
+  try {
+    const storage = navigator.storage;
+    const [estimate, persisted] = await Promise.all([
+      typeof storage?.estimate === 'function'
+        ? storage.estimate().catch(() => null) : Promise.resolve(null),
+      typeof storage?.persisted === 'function'
+        ? storage.persisted().catch(() => null) : Promise.resolve(null),
+    ]);
+    storageStatus.usage = Number.isFinite(estimate?.usage) ? estimate.usage : null;
+    storageStatus.quota = Number.isFinite(estimate?.quota) ? estimate.quota : null;
+    if (typeof persisted === 'boolean') storageStatus.persisted = persisted;
+    storageStatus.downloadsCount = downloadedKeys.size;
+    storageStatus.downloadsBytes = [...downloadedKeys.values()]
+      .reduce((sum, size) => sum + (Number.isFinite(size) ? size : 0), 0);
+  } catch {
+    // Unsupported/failed estimate: Settings shows the graceful
+    // unavailable line plus the exact download count/size if known.
+    storageStatus.downloadsCount = downloadedKeys.size;
+    storageStatus.downloadsBytes = [...downloadedKeys.values()]
+      .reduce((sum, size) => sum + (Number.isFinite(size) ? size : 0), 0);
+  } finally {
+    storageStatus.checkedAt = Date.now();
+    storageStatus.loading = false;
+  }
+  if (route.name === 'settings') render();
+  return storageStatus;
+}
+
+async function requestPersistentStorage(reason) {
+  if (storagePersistRequest) return storagePersistRequest;
+  if (storagePersistReasonsTried.has(reason)) return storageStatus.persisted;
+  // A denied request is not retried on every installed launch. A new
+  // milestone (first subscription / install acceptance) may ask again,
+  // because browser engagement/install state has materially changed.
+  if (storagePersistRecord?.status === 'denied'
+    && storagePersistRecord.reason === reason) return false;
+  if (storagePersistRecord?.status === 'unsupported') return null;
+  storagePersistReasonsTried.add(reason);
+  storagePersistRequest = (async () => {
+    const storage = navigator.storage;
+    try {
+      if (typeof storage?.persisted === 'function'
+        && await storage.persisted().catch(() => false)) {
+        recordStoragePersist('granted', reason);
+        return true;
+      }
+      if (typeof storage?.persist !== 'function') {
+        recordStoragePersist('unsupported', reason);
+        return null;
+      }
+      const granted = await storage.persist();
+      recordStoragePersist(granted ? 'granted' : 'denied', reason);
+      return granted;
+    } catch {
+      recordStoragePersist('error', reason);
+      return null;
+    } finally {
+      storagePersistRequest = null;
+      refreshStorageStatus({ force: true }).catch(() => {});
+    }
+  })();
+  return storagePersistRequest;
+}
+
+function requestPersistentStorageAfterFirstSubscription(previousCount, addedCount = 1) {
+  if (previousCount === 0 && addedCount > 0) {
+    requestPersistentStorage('first-subscription').catch(() => {});
+  }
 }
 
 // ------------------------------------------------------- refresh feedback
@@ -308,15 +455,50 @@ async function itunesSearch(term, limit = 25) {
 // match", for a day) so OPML libraries do not re-search on every check.
 const APPLE_LOOKUP_TTL = 30 * 60 * 1000;
 const APPLE_RESOLVE_TTL = 24 * 60 * 60 * 1000;
+// Hard bounds so disposable directory data cannot crowd out user data
+// in localStorage's small quota. Lookup entries are only fresh for
+// 30 minutes; keep a day for stale-while-revalidate-style reuse.
+// Resolve entries are fresh for a day; a week bounds growth while
+// avoiding repeat searches for a stable library.
+const APPLE_LOOKUP_CACHE_MAX = 30;
+const APPLE_LOOKUP_CACHE_MAX_AGE = 24 * 60 * 60 * 1000;
+const APPLE_RESOLVE_CACHE_MAX = 200;
+const APPLE_RESOLVE_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 let appleLookupCache = LS.get('appleLookupCache', {});   // itunesId -> {at, track, episodes}
 let appleResolveCache = LS.get('appleResolveCache', {}); // feedUrl -> {at, itunesId|null}
 const appleInFlight = new Map(); // cache key -> promise
 
-function pruneAppleCache() {
-  const entries = Object.entries(appleLookupCache).sort((a, b) => b[1].at - a[1].at);
-  if (entries.length > 30) appleLookupCache = Object.fromEntries(entries.slice(0, 30));
-  LS.set('appleLookupCache', appleLookupCache);
+function pruneAppleCache({ onlyIfChanged = false } = {}) {
+  const before = Object.keys(appleLookupCache).length;
+  appleLookupCache = pruneTimestampedCache(appleLookupCache, {
+    maxEntries: APPLE_LOOKUP_CACHE_MAX,
+    maxAgeMs: APPLE_LOOKUP_CACHE_MAX_AGE,
+  });
+  if (!onlyIfChanged || Object.keys(appleLookupCache).length !== before) {
+    LS.set('appleLookupCache', appleLookupCache);
+  }
 }
+function pruneAppleResolveCache({ onlyIfChanged = false } = {}) {
+  const before = Object.keys(appleResolveCache).length;
+  appleResolveCache = pruneTimestampedCache(appleResolveCache, {
+    maxEntries: APPLE_RESOLVE_CACHE_MAX,
+    maxAgeMs: APPLE_RESOLVE_CACHE_MAX_AGE,
+  });
+  if (!onlyIfChanged || Object.keys(appleResolveCache).length !== before) {
+    LS.set('appleResolveCache', appleResolveCache);
+  }
+}
+// Quota recovery: drop both disposable caches entirely (in memory and
+// on disk) so LS.set can retry the user-data write that failed.
+pruneDisposableCaches = () => {
+  const hadEntries = Object.keys(appleLookupCache).length > 0
+    || Object.keys(appleResolveCache).length > 0;
+  appleLookupCache = {};
+  appleResolveCache = {};
+  LS.remove('appleLookupCache');
+  LS.remove('appleResolveCache');
+  return hadEntries;
+};
 
 /** Persist a resolved itunesId (and any Apple metadata) on the subscription. */
 function persistItunesId(feedUrl, itunesId, appleShow = null) {
@@ -362,7 +544,7 @@ async function resolveItunesId(show) {
       const match = findAppleMatch(results, feedUrl);
       const itunesId = appleIdOf(match);
       appleResolveCache[feedUrl] = { at: Date.now(), itunesId };
-      LS.set('appleResolveCache', appleResolveCache);
+      pruneAppleResolveCache();
       if (itunesId) persistItunesId(feedUrl, itunesId, match);
       return itunesId;
     })().finally(() => appleInFlight.delete(key)));
@@ -875,6 +1057,7 @@ async function downloadEpisode(ep, show) {
       downloadedAt: new Date().toISOString(),
     });
     downloadedKeys.set(key, blob.size);
+    refreshStorageStatus({ force: true }).catch(() => {});
     toast(`Downloaded (${formatBytes(blob.size)}).`);
   } catch (e) {
     toast(e.message, 6000);
@@ -1338,6 +1521,67 @@ function markPlayed(key, value = true) {
   saveProgress();
 }
 
+/**
+ * Dismiss an episode from Latest episodes. Dismissal also marks it
+ * played, so a partially heard / skipped episode leaves Continue
+ * listening too; the episode remains on its show page with a played
+ * badge. Undo restores the exact prior dismissed/played/progress
+ * state. Dismissal is per episode key: the next episode from the
+ * same feed appears in Latest normally.
+ */
+function dismissLatestEpisode(key, title = '') {
+  if (!key) return;
+  const wasDismissedAt = dismissedLatest[key] || null;
+  const wasPlayed = played.has(key);
+  const previousProgress = progress[key] ? { ...progress[key] } : null;
+  // Focus management: if focus is inside the row being removed, move
+  // it to the next row's dismiss button (or previous, or the Latest
+  // heading) after the re-render instead of dropping it to <body>.
+  let focusKey = null;
+  let focusHeading = false;
+  const row = document.querySelector(`.swipe-row[data-dismiss-key="${CSS.escape(key)}"]`);
+  if (row?.contains(document.activeElement)) {
+    const rows = [...document.querySelectorAll('.swipe-row[data-dismiss-key]')];
+    const index = rows.indexOf(row);
+    const target = rows[index + 1] || rows[index - 1];
+    focusKey = target?.dataset.dismissKey || null;
+    focusHeading = !target;
+  }
+  dismissedLatest = {
+    ...dismissedLatest,
+    [key]: new Date().toISOString(),
+  };
+  saveDismissedLatest();
+  markPlayed(key, true);
+  render();
+  if (focusKey) {
+    document.querySelector(`[data-action="dismiss-latest"][data-key="${CSS.escape(focusKey)}"]`)?.focus();
+  } else if (focusHeading) {
+    document.querySelector('#latestHeading')?.focus();
+  }
+  const status = $('#dismissStatus');
+  if (status) {
+    status.textContent = title
+      ? `${title} dismissed from Latest episodes and marked played.`
+      : 'Episode dismissed from Latest episodes and marked played.';
+  }
+  toast('Dismissed and marked played.', 7000, {
+    actionLabel: 'Undo',
+    onAction: () => {
+      if (wasDismissedAt) dismissedLatest[key] = wasDismissedAt;
+      else delete dismissedLatest[key];
+      saveDismissedLatest();
+      if (wasPlayed) played.add(key);
+      else played.delete(key);
+      if (previousProgress) progress[key] = previousProgress;
+      else delete progress[key];
+      savePlayed();
+      saveProgress();
+      render();
+    },
+  });
+}
+
 function setSleepTimer(value) {
   clearTimeout(sleepTimerId);
   sleepTimerId = null;
@@ -1603,7 +1847,9 @@ function goBack() {
 
 function isNewEpisode(feedUrl) {
   const latest = latestByFeed[feedUrl];
-  return Boolean(latest && ackedLatest[feedUrl] !== episodeKey(latest));
+  return Boolean(latest
+    && !Object.hasOwn(dismissedLatest, episodeKey(latest))
+    && ackedLatest[feedUrl] !== episodeKey(latest));
 }
 
 function showCard(show) {
@@ -1615,7 +1861,7 @@ function showCard(show) {
   </button>`;
 }
 
-function episodeRow(ep, show, { showName = false } = {}) {
+function episodeRow(ep, show, { showName = false, dismissible = false } = {}) {
   const key = episodeKey(ep);
   const prog = progress[key];
   const pct = prog?.dur ? Math.min(100, (prog.pos / prog.dur) * 100) : 0;
@@ -1628,8 +1874,8 @@ function episodeRow(ep, show, { showName = false } = {}) {
     prog && !played.has(key) ? `${formatTime(prog.pos)} in` : '',
     downloadedKeys.has(key) ? `↓ ${formatBytes(downloadedKeys.get(key))}` : '',
   ].filter(Boolean).join(' · ');
-  return `
-  <div class="row ${played.has(key) ? 'played' : ''}" data-ep-row="${esc(key)}">
+  const rowHtml = `
+  <div class="row ${dismissible ? 'swipe-content' : ''} ${played.has(key) ? 'played' : ''}" data-ep-row="${esc(key)}">
     <button class="ep-play ${isPlaying ? 'playing' : ''}" data-action="play-episode"
       data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
       aria-label="${isPlaying ? 'Pause' : 'Play'} ${esc(ep.title)}">${isPlaying ? '❚❚' : '▶'}</button>
@@ -1644,8 +1890,15 @@ function episodeRow(ep, show, { showName = false } = {}) {
       <button class="ep-icon ${downloadedKeys.has(key) ? 'on' : ''}" data-action="download-episode"
         data-feed="${esc(show?.feedUrl || ep.feedUrl)}" data-key="${esc(key)}"
         aria-label="${downloadedKeys.has(key) ? 'Downloaded' : 'Download for offline'}" title="Download for offline">${downloading.has(key) ? '…' : '↓'}</button>
+      ${dismissible ? `<button class="ep-icon" data-action="dismiss-latest" data-key="${esc(key)}"
+        aria-label="Dismiss from Latest episodes" title="Dismiss from Latest episodes">✕</button>` : ''}
     </span>
   </div>`;
+  // Latest rows get the MWG scroll-snap swipe track; other episode
+  // rows (show page, Continue listening) render exactly as before.
+  return dismissible
+    ? `<div class="swipe-row" data-dismiss-key="${esc(key)}" data-dismiss-title="${esc(ep.title)}"><div class="swipe-track">${rowHtml}</div></div>`
+    : rowHtml;
 }
 
 // Registry so row buttons can find full episode/show objects by key.
@@ -1860,9 +2113,10 @@ function libraryView() {
     .slice(0, 10);
   for (const p of continueList) episodeRegistry.set(episodeKey(p.ep), { ep: p.ep, show: p.show });
 
-  const latestList = subscriptions
+  const allLatest = subscriptions
     .map((sub) => ({ sub, ep: latestByFeed[sub.feedUrl] }))
-    .filter((x) => x.ep)
+    .filter((x) => x.ep);
+  const latestList = filterDismissedLatest(allLatest, dismissedLatest)
     .sort((a, b) => String(b.ep.published).localeCompare(String(a.ep.published)))
     .slice(0, 30);
   for (const { sub, ep } of latestList) episodeRegistry.set(episodeKey(ep), { ep, show: sub });
@@ -1884,12 +2138,14 @@ function libraryView() {
   const newCount = subscriptions.filter((s) => isNewEpisode(s.feedUrl)).length;
   return `
     ${continueList.length ? `<h2>Continue listening</h2>${continueList.map((p) => episodeRow(p.ep, p.show, { showName: true })).join('')}` : ''}
-    <h2>Latest episodes ${newCount ? `<span class="badge">${newCount} new</span>` : ''}
+    <h2 id="latestHeading" tabindex="-1">Latest episodes ${newCount ? `<span class="badge">${newCount} new</span>` : ''}
       <span style="float:right">${refreshButtonHtml('latest', 'refresh-latest')}</span></h2>
     ${lastCheckAt ? `<p class="muted small last-checked">Last checked ${esc(new Date(lastCheckAt).toLocaleString())}. A static web app can only check while it is open.</p>` : ''}
     ${latestList.length
-      ? latestList.map(({ sub, ep }) => episodeRow(ep, sub, { showName: true })).join('')
-      : '<p class="muted">No episode data yet. Tap “Check now” to fetch the latest episode from each subscribed feed.</p>'}
+      ? latestList.map(({ sub, ep }) => episodeRow(ep, sub, { showName: true, dismissible: true })).join('')
+      : allLatest.length
+        ? '<p class="muted">No latest episodes to show. Dismissed episodes remain on each show page.</p>'
+        : '<p class="muted">No episode data yet. Tap “Check now” to fetch the latest episode from each subscribed feed.</p>'}
     <h2>Subscriptions (${subscriptions.length})</h2>
     <div class="hscroll" data-scroll-key="subscriptions">${subscriptions
       .toSorted((a, b) => a.title.localeCompare(b.title))
@@ -2409,8 +2665,10 @@ async function setupPeriodicSync() {
 // ------------------------------------------------------------ subscriptions
 function subscribe(show) {
   if (isSubscribed(show.feedUrl)) return;
+  const previousCount = subscriptions.length;
   subscriptions.push({ ...snapshotShow(show), category: show.category || '', addedAt: new Date().toISOString() });
   saveSubs();
+  requestPersistentStorageAfterFirstSubscription(previousCount);
   toast(`Subscribed to ${show.title}.`);
   refreshLatest({ onlyFeed: show.feedUrl }).catch(() => {});
 }
@@ -2595,9 +2853,11 @@ async function importOpmlText(text, sourceName = 'OPML file') {
     toast(`No feeds found in ${sourceName}.`, 5000);
     return;
   }
+  const previousCount = subscriptions.length;
   const { merged, added, skipped, addedEntries } = mergeSubscriptions(subscriptions, entries);
   subscriptions = merged;
   saveSubs();
+  requestPersistentStorageAfterFirstSubscription(previousCount, added);
   const privateCount = addedEntries.filter((e) => isPrivateFeedUrl(e.feedUrl || e.xmlUrl)).length;
   toast(`Imported ${added} subscription${added === 1 ? '' : 's'} (${skipped} skipped as duplicates). Fetching show details in the background…`
     + (privateCount
@@ -2641,6 +2901,7 @@ function exportBackup() {
     played: [...played],
     queue,
     latest: latestByFeed,
+    dismissedLatest,
     volumeTrims,
   };
   downloadTextFile('podcast-backup.json', JSON.stringify(backup, null, 2), 'application/json');
@@ -2655,6 +2916,7 @@ async function importBackupText(text) {
     toast('Backup import failed: this does not look like a backup from this app.', 5000);
     return;
   }
+  const previousCount = subscriptions.length;
   const { merged, added, skipped } = mergeSubscriptions(subscriptions, backup.subscriptions.map((s) => ({
     title: s.title, xmlUrl: s.feedUrl, htmlUrl: s.link, category: s.category,
   })));
@@ -2671,6 +2933,16 @@ async function importBackupText(text) {
   if (Array.isArray(backup.played)) played = new Set([...played, ...backup.played]);
   if (Array.isArray(backup.queue) && !queue.length) queue = backup.queue;
   if (backup.latest) latestByFeed = { ...backup.latest, ...latestByFeed };
+  if (backup.dismissedLatest) {
+    // Merge by episode key, keeping the newest dismissal timestamp.
+    const restored = normalizeDismissedLatest(backup.dismissedLatest);
+    for (const [key, at] of Object.entries(restored)) {
+      if (!dismissedLatest[key] || Date.parse(at) > Date.parse(dismissedLatest[key])) {
+        dismissedLatest[key] = at;
+      }
+    }
+    dismissedLatest = pruneDismissedLatest(dismissedLatest);
+  }
   if (backup.volumeTrims && typeof backup.volumeTrims === 'object') {
     // Validate/clamp imported trims; local values win on conflict,
     // matching progress/latest merge behavior above.
@@ -2682,7 +2954,8 @@ async function importBackupText(text) {
     volumeTrims = { ...restored, ...volumeTrims };
     applyVolume();
   }
-  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest(); saveVolumeTrims();
+  saveSubs(); saveSettings(); saveProgress(); savePlayed(); saveQueue(); saveLatest(); saveDismissedLatest(); saveVolumeTrims();
+  requestPersistentStorageAfterFirstSubscription(previousCount, added);
   toast(`Backup imported: ${added} subscriptions added, ${skipped} already present.`, 6000);
   navigate({ name: 'library' }, { replace: true });
   routeStack.length = 0;
@@ -2695,6 +2968,9 @@ window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   installPromptEvent = e;
   if (route.name === 'settings') render();
+});
+window.addEventListener('appinstalled', () => {
+  requestPersistentStorage('install-accepted').catch(() => {});
 });
 
 function isStandalone() {
@@ -2901,6 +3177,7 @@ function settingsView() {
 
     <h2>Your Data</h2>
     <p class="muted">Subscriptions, progress, queue and settings live in this browser's local storage. Downloaded episodes live in IndexedDB on this device. Nothing is sent anywhere except the requests needed to search directories and fetch feeds/audio. No accounts, no analytics, no tracking.</p>
+    ${formatStorageStatus(storageStatus).map((line) => `<p class="muted small">${esc(line)}</p>`).join('')}
     <div class="actions">
       <button class="btn" data-action="export-backup">Export JSON backup</button>
       <button class="btn" data-action="import-backup">Import JSON backup</button>
@@ -2987,6 +3264,81 @@ function settingsView() {
     <p class="muted">No account and no server of its own — your subscriptions, progress and downloads stay on this device. Search and discovery use Podcast Robot (Podcast Index data); episodes and show notes come from each show's RSS feed, through your feed proxy when configured, with directory fallbacks for public feeds. <a href="https://github.com/sc137/Podcaster-by-Muse#readme" target="_blank" rel="noopener noreferrer">Full details in the project README</a>.</p>`;
 }
 
+// ------------------------------------------------------- swipe to dismiss
+// Modern Web Guidance swipe-to-remove, adapted to Latest rows: each
+// row is a scroll-snap track (spacer | content | spacer); an
+// IntersectionObserver rooted at the track commits the same dismiss
+// action as the ✕ button when the content is mostly swiped away, in
+// either direction. Rows are rebuilt on every render, so observers
+// are torn down and re-created with the DOM. Without
+// IntersectionObserver the rows simply render normally and the ✕
+// button remains available.
+let swipeObservers = [];
+let swipeResizeObserver = null;
+function teardownSwipeRows() {
+  for (const observer of swipeObservers) observer.disconnect();
+  swipeObservers = [];
+  swipeResizeObserver?.disconnect();
+  swipeResizeObserver = null;
+}
+function initSwipeRows() {
+  teardownSwipeRows();
+  if (!('IntersectionObserver' in window)) return;
+  const needsScrollWorkaround = !window.CSS?.supports?.('scroll-initial-target', 'nearest');
+  if (needsScrollWorkaround && 'ResizeObserver' in window) {
+    // Safari can reset snap-container scroll on resize; re-center
+    // rows that are at rest (not mid-swipe or being removed).
+    swipeResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const track = entry.target;
+        const item = track.closest('.swipe-row');
+        if (item && !item.classList.contains('is-activating')
+          && !item.classList.contains('is-removing')) {
+          track.scrollLeft = track.clientWidth;
+        }
+      }
+    });
+  }
+  viewEl.querySelectorAll('.swipe-row[data-dismiss-key]').forEach((item) => {
+    const track = item.querySelector('.swipe-track');
+    const content = item.querySelector('.swipe-content');
+    if (!track || !content) return;
+    item.classList.add('is-initialized');
+    // Center on the content column BEFORE observing, so the initial
+    // scroll is not mistaken for a swipe commit.
+    track.scrollLeft = track.clientWidth;
+    swipeResizeObserver?.observe(track);
+    let committed = false;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      if (!entry || committed) return;
+      const ratio = entry.intersectionRatio;
+      const offset = entry.boundingClientRect.x - entry.rootBounds.x;
+      if (offset !== 0) item.dataset.swipeDirection = offset > 0 ? 'left' : 'right';
+      if (ratio < 0.2) {
+        committed = true;
+        observer.disconnect();
+        swipeResizeObserver?.unobserve(track);
+        item.classList.add('is-removing');
+        item.inert = true;
+        const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const height = item.getBoundingClientRect().height;
+        const collapse = item.animate(
+          [{ height: `${height}px` }, { height: '0px' }],
+          { duration: reduce ? 150 : 220, easing: 'ease', fill: 'forwards' },
+        );
+        collapse.finished.catch(() => {}).then(() => {
+          dismissLatestEpisode(item.dataset.dismissKey, item.dataset.dismissTitle || '');
+        });
+        return;
+      }
+      item.classList.toggle('is-activating', ratio < 0.8);
+    }, { root: track, threshold: [0.2, 0.8] });
+    observer.observe(content);
+    swipeObservers.push(observer);
+  });
+}
+
 // ------------------------------------------------------------------ render
 const TITLES = { library: 'Podcasts', discover: 'Discover', downloads: 'Downloads', settings: 'Settings', show: 'Show', episode: 'Episode', onboarding: 'Welcome' };
 
@@ -3054,6 +3406,8 @@ function render() {
       try { el.setSelectionRange(activeStart, activeStart); } catch { /* non-text input */ }
     }
   }
+  initSwipeRows();
+  if (route.name === 'settings') refreshStorageStatus().catch(() => {});
   updatePlayerUi();
   syncRefreshUi();
   // Boot signal for the index.html watchdog: first render completed.
@@ -3122,6 +3476,7 @@ async function handleAction(action, el) {
       await downloadDelete(key);
       downloadedKeys.delete(key);
       downloadsList = await refreshDownloadIndex();
+      refreshStorageStatus({ force: true }).catch(() => {});
       toast('Download deleted.');
       render();
       break;
@@ -3138,6 +3493,10 @@ async function handleAction(action, el) {
     case 'toggle-played': {
       markPlayed(key, !played.has(key));
       render();
+      break;
+    }
+    case 'dismiss-latest': {
+      dismissLatestEpisode(key, el.closest('.swipe-row')?.dataset.dismissTitle || '');
       break;
     }
     case 'seek-to': {
@@ -3389,8 +3748,11 @@ async function handleAction(action, el) {
     case 'install-app': {
       if (installPromptEvent) {
         installPromptEvent.prompt();
-        await installPromptEvent.userChoice.catch(() => {});
+        const choice = await installPromptEvent.userChoice.catch(() => null);
         installPromptEvent = null;
+        if (choice?.outcome === 'accepted') {
+          requestPersistentStorage('install-accepted').catch(() => {});
+        }
         render();
       }
       break;
@@ -3401,7 +3763,14 @@ async function handleAction(action, el) {
       const all = await downloadsAll();
       for (const d of all) await downloadDelete(d.key);
       subscriptions = []; progress = {}; played = new Set(); queue = [];
-      latestByFeed = {}; ackedLatest = {}; lastCheckAt = null; volumeTrims = {};
+      latestByFeed = {}; ackedLatest = {}; dismissedLatest = {}; lastCheckAt = null; volumeTrims = {};
+      appleLookupCache = {}; appleResolveCache = {};
+      storagePersistRecord = null;
+      storagePersistReasonsTried.clear();
+      storageStatus = {
+        usage: null, quota: null, persisted: null,
+        downloadsCount: 0, downloadsBytes: 0, checkedAt: 0, loading: false,
+      };
       downloadedKeys.clear(); downloadsList = [];
       settings = {
         topics: [...DEFAULT_TOPICS], skipBack: 15, skipForward: 30, speed: 1,
@@ -3658,6 +4027,24 @@ async function init() {
     settings.onboarded = true;
     saveSettings();
   }
+  // Bound local growth on launch: drop progress snapshots for played /
+  // effectively finished episodes older than 180 days (recent and
+  // unfinished resume points are kept), dismissed-Latest entries
+  // older than 180 days, and expired disposable directory caches.
+  // Subscriptions, settings, and queue are never pruned.
+  const prunedProgress = pruneOldProgress(progress, played);
+  if (Object.keys(prunedProgress).length !== Object.keys(progress).length) {
+    progress = prunedProgress;
+    saveProgress();
+  }
+  const prunedDismissed = pruneDismissedLatest(dismissedLatest);
+  if (Object.keys(prunedDismissed).length !== Object.keys(dismissedLatest).length) {
+    dismissedLatest = prunedDismissed;
+    saveDismissedLatest();
+  }
+  pruneAppleCache({ onlyIfChanged: true });
+  pruneAppleResolveCache({ onlyIfChanged: true });
+  if (isStandalone()) requestPersistentStorage('installed-launch').catch(() => {});
   $('#speedSel').value = String(settings.speed || 1);
   audio.playbackRate = settings.speed || 1;
   applyVolume();

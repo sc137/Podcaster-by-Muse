@@ -87,6 +87,124 @@ export function formatDate(iso) {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+/**
+ * Bound a timestamped cache object ({ key: { at, ... } }) by age and
+ * entry count, keeping the newest entries. Entries without a usable
+ * timestamp are dropped: they cannot be aged, and these caches are
+ * disposable directory data, never user data. Returns a new object.
+ */
+export function pruneTimestampedCache(cache, { now = Date.now(), maxEntries = 30, maxAgeMs = Infinity } = {}) {
+  if (!cache || typeof cache !== 'object' || Array.isArray(cache)) return {};
+  const limit = Math.max(0, Math.floor(Number(maxEntries) || 0));
+  const cutoff = Number.isFinite(maxAgeMs) ? now - maxAgeMs : -Infinity;
+  return Object.fromEntries(
+    Object.entries(cache)
+      .filter(([, entry]) => Number.isFinite(Number(entry?.at)) && Number(entry.at) >= cutoff)
+      .sort((a, b) => Number(b[1].at) - Number(a[1].at))
+      .slice(0, limit),
+  );
+}
+
+/**
+ * Prune stale playback-progress snapshots without touching anything a
+ * listener could still resume. Only entries older than maxAgeMs are
+ * removed, and only when the episode is marked played or the saved
+ * position is effectively at the end. Recent entries, old unfinished
+ * entries, and entries with an unusable timestamp are kept.
+ */
+export function pruneOldProgress(progress, playedKeys, { now = Date.now(), maxAgeMs = 180 * 24 * 60 * 60 * 1000 } = {}) {
+  if (!progress || typeof progress !== 'object' || Array.isArray(progress)) return {};
+  const played = playedKeys instanceof Set ? playedKeys : new Set(playedKeys || []);
+  const cutoff = now - maxAgeMs;
+  return Object.fromEntries(Object.entries(progress).filter(([key, entry]) => {
+    const updatedAt = Date.parse(entry?.updatedAt || '');
+    if (!Number.isFinite(updatedAt) || updatedAt >= cutoff) return true;
+    if (played.has(key)) return false;
+    const pos = Number(entry?.pos);
+    const dur = Number(entry?.dur);
+    const effectivelyFinished = Number.isFinite(pos) && Number.isFinite(dur) && dur > 0
+      && (pos >= dur - 10 || pos / dur >= 0.98);
+    return !effectivelyFinished;
+  }));
+}
+
+/**
+ * Normalize dismissed-Latest data into an episodeKey -> ISO timestamp
+ * map. Accepts the current map form and a plain key array (treated as
+ * dismissed now) so backups/imports stay forgiving. Invalid entries
+ * are dropped.
+ */
+export function normalizeDismissedLatest(input, now = Date.now()) {
+  const out = {};
+  if (Array.isArray(input)) {
+    for (const key of input) {
+      if (typeof key === 'string' && key) out[key] = new Date(now).toISOString();
+    }
+    return out;
+  }
+  if (!input || typeof input !== 'object') return out;
+  for (const [key, value] of Object.entries(input)) {
+    if (!key) continue;
+    const at = typeof value === 'number' ? value : Date.parse(value || '');
+    if (Number.isFinite(at)) out[key] = new Date(at).toISOString();
+  }
+  return out;
+}
+
+/** Drop dismissed-Latest entries older than maxAgeMs (default 180 days). */
+export function pruneDismissedLatest(dismissed, { now = Date.now(), maxAgeMs = 180 * 24 * 60 * 60 * 1000 } = {}) {
+  const normalized = normalizeDismissedLatest(dismissed, now);
+  const cutoff = now - maxAgeMs;
+  return Object.fromEntries(
+    Object.entries(normalized).filter(([, at]) => Date.parse(at) >= cutoff),
+  );
+}
+
+/**
+ * Filter Latest-episode entries ({ ep, ... }) against the dismissed
+ * map. Dismissal is per episode key, so a newer episode from the same
+ * feed (a different key) appears normally.
+ */
+export function filterDismissedLatest(entries, dismissed) {
+  const map = normalizeDismissedLatest(dismissed);
+  return (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry?.ep && !Object.hasOwn(map, episodeKey(entry.ep)));
+}
+
+/**
+ * Plain-language storage lines for Settings. Estimate values are the
+ * browser's origin-wide usage/quota, so the copy says "available to
+ * this app" rather than implying total device capacity. Downloads are
+ * reported separately because their IndexedDB size is known exactly.
+ */
+export function formatStorageStatus({
+  usage = null,
+  quota = null,
+  persisted = null,
+  downloadsCount = null,
+  downloadsBytes = null,
+} = {}) {
+  const lines = [];
+  if (Number.isFinite(usage) && Number.isFinite(quota) && quota > 0) {
+    lines.push(`Storage used: ${formatBytes(usage)} of ${formatBytes(quota)} available to this app.`);
+  } else if (Number.isFinite(usage)) {
+    lines.push(`Storage used: ${formatBytes(usage)}.`);
+  } else {
+    lines.push('Storage usage is not available in this browser.');
+  }
+  if (Number.isFinite(downloadsCount) && Number.isFinite(downloadsBytes)) {
+    lines.push(`Downloads: ${downloadsCount} episode${downloadsCount === 1 ? '' : 's'} · ${formatBytes(downloadsBytes)} in IndexedDB.`);
+  }
+  if (persisted === true) {
+    lines.push('Storage is protected from automatic cleanup.');
+  } else if (persisted === false) {
+    lines.push('Browser may clear unused app data; export a backup.');
+  } else {
+    lines.push('Browser storage protection status is unavailable; export a backup.');
+  }
+  return lines;
+}
+
 /** Stable key for an episode across sources: guid, else audio URL, else id. */
 export function episodeKey(ep) {
   if (!ep) return '';

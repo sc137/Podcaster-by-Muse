@@ -56,6 +56,9 @@ Made by [Sable Cantus](https://cantus.us/projects) ·
   [hls.js](https://github.com/video-dev/hls.js) on Chromium/Firefox).
 - **Library** — your subscriptions with the latest episode per show, NEW
   badges for fresh episodes, and continue-listening with saved positions.
+  Swipe a Latest episode either way (or tap its ✕) to dismiss it: it is
+  marked played, leaves Latest and Continue listening, and stays on the
+  show page. The next episode from that show appears normally.
 - **Player** — a mini-player keeps playing while you browse; the full
   player has a seek bar, configurable skip back/forward (15s / 30s by
   default), playback speed, a sleep timer (including end-of-episode),
@@ -306,10 +309,25 @@ Troubleshooting proxy errors:
   requests to Podcast Index itself. Your feed proxy template never
   leaves the device except in requests to your own proxy.
 
+## Storage
+
+Everything is local to this browser on this device: subscriptions,
+progress, played marks, dismissed Latest episodes, queue, and settings
+in local storage; downloaded episodes in IndexedDB. Settings → Your
+Data shows how much storage the app is using, how much is available to
+it, your download count/size, and whether the browser has granted
+persistent storage. Podcaster asks the browser for persistent storage
+when you first subscribe, when you install the app, and when the
+installed app launches — granted storage is protected from automatic
+cleanup, but no web app can promise more than that.
+
 One honest caveat: because data lives in the browser, clearing site
-data (or a browser evicting storage under pressure) can remove it.
-Installing the app and keeping an OPML or JSON backup are the simple
-safeguards.
+data, deleting the installed app / Home Screen icon (on iOS this can
+discard the app's local data), or a browser evicting storage under
+pressure can still remove it. Installing the app and keeping an OPML
+export (subscriptions) or JSON backup (subscriptions, progress,
+settings, queue, dismissals; downloaded audio is not included) are
+the simple safeguards.
 
 ## Good to know
 

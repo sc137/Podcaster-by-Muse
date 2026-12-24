@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget } from '../util.js';
+import { formatTime, formatDuration, parseTimecode, splitTimecodes, formatBytes, isHlsStream, clampTrimDb, trimToVolume, formatTrimDb, liveItemsSignature, shouldDeferLiveRefresh, refreshOutcome, normalizeChapters, previousChapterTarget, nextChapterTarget, pruneTimestampedCache, pruneOldProgress, formatStorageStatus, normalizeDismissedLatest, pruneDismissedLatest, filterDismissedLatest } from '../util.js';
 
 test('formatTime / formatDuration', () => {
   assert.equal(formatTime(0), '0:00');
@@ -172,4 +172,88 @@ test('nextChapterTarget finds the following chapter and stops at the last', () =
   assert.equal(nextChapterTarget(chapters, 9999), null);
   assert.equal(nextChapterTarget([], 0), null);
   assert.equal(nextChapterTarget([{ startTime: 60, title: 'Intro' }], 0).title, 'Intro');
+});
+
+test('pruneTimestampedCache bounds entries by age and count, newest kept', () => {
+  const now = 1_000_000_000;
+  const cache = {
+    old: { at: now - 10_000 },
+    a: { at: now - 300 },
+    b: { at: now - 200 },
+    c: { at: now - 100 },
+    junk: { at: 'nope' },
+    missing: {},
+  };
+  assert.deepEqual(
+    Object.keys(pruneTimestampedCache(cache, { now, maxEntries: 2, maxAgeMs: 1_000 })),
+    ['c', 'b'],
+  );
+  assert.deepEqual(pruneTimestampedCache(null, { now }), {});
+  assert.deepEqual(pruneTimestampedCache([], { now }), {});
+  assert.deepEqual(pruneTimestampedCache(cache, { now, maxEntries: 0 }), {});
+});
+
+test('pruneOldProgress only drops old played/finished entries', () => {
+  const now = Date.parse('2026-12-24T00:00:00Z');
+  const old = new Date(now - 181 * 24 * 60 * 60 * 1000).toISOString();
+  const recent = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  const progress = {
+    oldPlayed: { pos: 100, dur: 1000, updatedAt: old },
+    oldFinished: { pos: 995, dur: 1000, updatedAt: old },
+    oldUnfinished: { pos: 100, dur: 1000, updatedAt: old },
+    recentPlayed: { pos: 100, dur: 1000, updatedAt: recent },
+    undatedPlayed: { pos: 100, dur: 1000 },
+  };
+  const pruned = pruneOldProgress(progress, new Set(['oldPlayed', 'recentPlayed', 'undatedPlayed']), { now });
+  assert.deepEqual(Object.keys(pruned).sort(), ['oldUnfinished', 'recentPlayed', 'undatedPlayed']);
+  assert.deepEqual(pruneOldProgress(null, [], { now }), {});
+});
+
+test('formatStorageStatus covers granted, denied, and unsupported', () => {
+  assert.deepEqual(
+    formatStorageStatus({
+      usage: 50 * 1024 * 1024,
+      quota: 2 * 1024 * 1024 * 1024,
+      persisted: true,
+      downloadsCount: 3,
+      downloadsBytes: 120 * 1024 * 1024,
+    }),
+    [
+      'Storage used: 50 MB of 2 GB available to this app.',
+      'Downloads: 3 episodes · 120 MB in IndexedDB.',
+      'Storage is protected from automatic cleanup.',
+    ],
+  );
+  assert.match(formatStorageStatus({ persisted: false }).at(-1), /may clear unused app data; export a backup/);
+  const unsupported = formatStorageStatus({});
+  assert.match(unsupported[0], /not available in this browser/);
+  assert.match(unsupported.at(-1), /status is unavailable; export a backup/);
+  assert.match(
+    formatStorageStatus({ downloadsCount: 1, downloadsBytes: 1024 })[1],
+    /1 episode · 1 KB/,
+  );
+});
+
+test('dismissed Latest normalization, pruning, and filtering', () => {
+  const now = Date.parse('2026-12-24T00:00:00Z');
+  const old = new Date(now - 181 * 24 * 60 * 60 * 1000).toISOString();
+  const recent = new Date(now - 1000).toISOString();
+  assert.deepEqual(normalizeDismissedLatest(['a', 'b', ''], now), {
+    a: new Date(now).toISOString(),
+    b: new Date(now).toISOString(),
+  });
+  assert.deepEqual(
+    pruneDismissedLatest({ old, recent, junk: 'nope' }, { now }),
+    { recent },
+  );
+  const entries = [
+    { ep: { guid: 'dismissed', title: 'Old' } },
+    { ep: { guid: 'newer-same-feed', title: 'New' } },
+    { ep: null },
+    {},
+  ];
+  assert.deepEqual(
+    filterDismissedLatest(entries, { dismissed: recent }).map((x) => x.ep.guid),
+    ['newer-same-feed'],
+  );
 });

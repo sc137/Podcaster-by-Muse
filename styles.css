@@ -170,6 +170,64 @@ select { font: inherit; padding: 8px; min-height: 44px; border-radius: 10px; bor
 .ep-icon.on { color: var(--ok); font-weight: 700; }
 .played .title { color: var(--muted); font-weight: 500; }
 
+/* Swipe-to-dismiss (Latest episodes only), per Modern Web Guidance
+   swipe-to-remove: a scroll-snap track with spacer | content | spacer.
+   The ✕ button inside the row remains the keyboard/screen-reader
+   alternative; swipe is never the only way to dismiss. */
+.swipe-row { position: relative; contain: content; }
+.swipe-row.is-initialized .swipe-track {
+  display: grid;
+  grid-template-columns: 100% 100% 100%;
+  overflow: scroll clip;
+  overscroll-behavior-x: none;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+.swipe-row.is-initialized .swipe-track::-webkit-scrollbar { display: none; }
+.swipe-row.is-initialized .swipe-track::before,
+.swipe-row.is-initialized .swipe-track::after {
+  content: '';
+  scroll-snap-align: start;
+  background: var(--accent);
+}
+.swipe-content {
+  position: relative;
+  z-index: 2;
+  scroll-snap-align: start;
+  background: var(--bg);
+}
+.swipe-row.is-initialized .swipe-content { scroll-initial-target: nearest; }
+.swipe-row.is-initialized::before,
+.swipe-row.is-initialized::after {
+  content: 'Dismiss';
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  translate: 0 -50%;
+  color: #fff;
+  font-weight: 700;
+  transition: scale 0.2s ease, opacity 0.2s ease;
+  pointer-events: none;
+}
+.swipe-row.is-initialized::before { left: 1.25rem; }
+.swipe-row.is-initialized::after { right: 1.25rem; }
+.swipe-row.is-activating::before,
+.swipe-row.is-activating::after { scale: 1.15; }
+.swipe-row.is-activating[data-swipe-direction="left"]::after,
+.swipe-row.is-activating[data-swipe-direction="right"]::before { visibility: hidden; }
+.swipe-row.is-removing::before,
+.swipe-row.is-removing::after { scale: 0.5; opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .swipe-row.is-activating::before,
+  .swipe-row.is-activating::after { scale: 1; transition: none; }
+}
+@media (forced-colors: active) {
+  .swipe-row.is-initialized .swipe-track::before,
+  .swipe-row.is-initialized .swipe-track::after { background: CanvasText; }
+  .swipe-row.is-initialized::before,
+  .swipe-row.is-initialized::after { color: Canvas; }
+}
+
 /* Notes */
 .notes { overflow-wrap: break-word; }
 .notes img { max-width: 100%; height: auto; border-radius: 10px; }
@@ -468,6 +526,11 @@ input.seek-slider:active::-moz-range-thumb {
   background: #14181f; color: #fff; padding: 11px 18px; border-radius: 999px;
   font-size: 1rem; max-width: min(92vw, 560px); text-align: center;
   box-shadow: 0 6px 24px rgba(0,0,0,0.25);
+}
+.toast-action {
+  min-width: 44px; min-height: 44px; margin-left: 12px; padding: 8px 12px;
+  border: 0; border-radius: 999px; background: #fff; color: #14181f;
+  font: inherit; font-weight: 700; cursor: pointer;
 }
 .drop-active { outline: 3px dashed var(--accent); outline-offset: -10px; }
 .spinner { color: var(--muted); padding: 18px 4px; }
