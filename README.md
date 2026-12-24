@@ -15,6 +15,19 @@ Made by [Sable Cantus](https://cantus.us/projects) ·
 
 <br clear="left">
 
+## What is a podcast?
+
+A podcast is simply an [RSS](https://en.wikipedia.org/wiki/RSS) feed
+with an audio file, like an MP3, attached to each episode. There is no
+central podcast authority or required hosting service. You can record
+your own audio, publish your own feed, and share it directly with your
+audience.
+
+Many thanks to
+[Adam Curry](https://archive.org/details/the-history-of-podcasting-adam-curry)
+and Dave Winer for making audio broadcasting free and accessible to
+everyone.
+
 ## Why use it?
 
 - **Free, with no account.** Nothing to sign up for and nothing to pay.

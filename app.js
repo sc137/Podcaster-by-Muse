@@ -41,7 +41,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const viewEl = $('#view');
 const audio = $('#audio');
 
-const APP_VERSION = '1.12.2';
+const APP_VERSION = '1.12.3';
 // Featured in Settings -> About, under the version line.
 const FEATURED_SHOW = {
   title: 'Beyond the Headlines',
@@ -3567,7 +3567,10 @@ function settingsView() {
     </div>
     <p class="hint">Run setup again reopens the welcome setup (your current topics are prefilled).</p>
     <p class="hint">Checks for a newer version and reloads if one is found. Your subscriptions, progress, downloads, Podcast Index key and feed proxy are kept.</p>
-    <p class="muted">No account and no server of its own — your subscriptions, progress and downloads stay on this device. Search and discovery use Podcast Robot (Podcast Index data); episodes and show notes come from each show's RSS feed, through your feed proxy when configured, with directory fallbacks for public feeds. <a href="https://github.com/sc137/Podcaster-by-Muse#readme" target="_blank" rel="noopener noreferrer">Full details in the project README</a>.</p>`;
+    <p class="muted">No account and no server of its own — your subscriptions, progress and downloads stay on this device. Search and discovery use Podcast Robot (Podcast Index data); episodes and show notes come from each show's RSS feed, through your feed proxy when configured, with directory fallbacks for public feeds. <a href="https://github.com/sc137/Podcaster-by-Muse#readme" target="_blank" rel="noopener noreferrer">Full details in the project README</a>.</p>
+    <h3>What is a podcast?</h3>
+    <p class="muted">A podcast is simply an <a href="https://en.wikipedia.org/wiki/RSS" target="_blank" rel="noopener noreferrer">RSS</a> feed with an audio file, like an MP3, attached to each episode. There is no central podcast authority or required hosting service. You can record your own audio, publish your own feed, and share it directly with your audience.</p>
+    <p class="muted">Many thanks to <a href="https://archive.org/details/the-history-of-podcasting-adam-curry" target="_blank" rel="noopener noreferrer">Adam Curry</a> and Dave Winer for making audio broadcasting free and accessible to everyone.</p>`;
 }
 
 // ------------------------------------------------------- swipe to dismiss
